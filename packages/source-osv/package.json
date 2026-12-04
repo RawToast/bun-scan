@@ -13,11 +13,11 @@
   },
   "dependencies": {
     "@repo/core": "workspace:*",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "1.3.14",
-    "bun-types": "1.3.14",
+    "@types/bun": "1.4.5",
+    "bun-types": "1.4.5",
     "typescript": "7.0.2"
   }
 }

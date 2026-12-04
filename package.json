@@ -45,16 +45,16 @@
     "prepare": "bunx lefthook install"
   },
   "devDependencies": {
-    "@types/bun": "1.3.14",
-    "bun-types": "1.3.14",
-    "lefthook": "2.1.10",
-    "oxfmt": "0.61.0",
-    "oxlint": "1.76.0",
-    "turbo": "2.10.7",
+    "@types/bun": "1.4.5",
+    "bun-types": "1.4.5",
+    "lefthook": "2.2.4",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "turbo": "2.11.13",
     "typescript": "7.0.2"
   },
   "engines": {
     "bun": ">=1.0.0"
   },
-  "packageManager": "bun@1.3.11"
+  "packageManager": "bun@1.4.5"
 }
