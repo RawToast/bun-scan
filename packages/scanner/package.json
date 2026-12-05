@@ -44,7 +44,7 @@
   "scripts": {
     "build": "bun build src/index.ts --outdir dist --target bun --external zod && bun build src/cli.ts --outdir dist --target bun --external zod && cp types/index.d.ts dist/",
     "prepublishOnly": "bun run build",
-    "compile": "tsc --noEmit",
+    "compile": "tsrs --noEmit",
     "test": "bun test",
     "lint": "oxlint check"
   },
@@ -57,7 +57,7 @@
     "@repo/source-osv": "workspace:*",
     "@types/bun": "1.4.5",
     "bun-types": "1.4.5",
-    "typescript": "7.0.2"
+    "tsrs": "7.1.0-beta.tsrs9"
   },
   "engines": {
     "bun": ">=1.0.0"

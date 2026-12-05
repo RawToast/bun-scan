@@ -7,7 +7,7 @@
   "types": "./src/index.ts",
   "exports": "./src/index.ts",
   "scripts": {
-    "compile": "tsc --noEmit",
+    "compile": "tsrs --noEmit",
     "test": "bun test",
     "lint": "oxlint check"
   },
@@ -17,6 +17,6 @@
   "devDependencies": {
     "@types/bun": "1.4.5",
     "bun-types": "1.4.5",
-    "typescript": "7.0.2"
+    "tsrs": "7.1.0-beta.tsrs9"
   }
 }
