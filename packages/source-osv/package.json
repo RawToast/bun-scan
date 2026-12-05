@@ -12,6 +12,7 @@
     "lint": "oxlint check"
   },
   "dependencies": {
+    "@pandatix/js-cvss": "0.4.4",
     "@repo/core": "workspace:*",
     "zod": "4.6.7"
   },

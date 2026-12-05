@@ -30,7 +30,7 @@ export type {
 } from "./schema.js"
 
 // Re-export processor and client types
-export type { OSVClient, CreateOSVClientOptions } from "./client.js"
+export type { OSVClient, OSVMatch, CreateOSVClientOptions } from "./client.js"
 export type { VulnerabilityProcessor } from "./processor.js"
 
 // Re-export factory functions for advanced usage
@@ -135,8 +135,8 @@ export function createOSVSource(
     async scan(packages: Bun.Security.Package[]): Promise<SecurityAdvisory[]> {
       logger.debug(`[OSV] Starting scan for ${packages.length} packages`)
 
-      const vulnerabilities = await client.queryVulnerabilities(packages)
-      const advisories = processor.processVulnerabilities(vulnerabilities, packages)
+      const matches = await client.queryMatches(packages)
+      const advisories = processor.processMatches(matches)
 
       logger.debug(`[OSV] Scan complete: ${advisories.length} advisories found`)
       return advisories

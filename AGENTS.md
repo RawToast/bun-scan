@@ -119,7 +119,7 @@ export class OSVClient {
 
   constructor() { ... }                 // 2. Constructor
 
-  async queryVulnerabilities() { ... }  // 3. Public methods
+  async queryMatches() { ... }          // 3. Public methods
 
   private async executeBatch() { ... }  // 4. Private methods
 }
