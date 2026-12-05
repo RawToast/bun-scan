@@ -1,5 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { resetSleep, setSleep } from "@repo/core"
+import { OSVBatchQuerySchema, OSVQuerySchema } from "@repo/source-osv"
+import type { OSVQuery, OSVVulnerability } from "@repo/source-osv"
 import { scanner } from ".."
 
 const ENV_VAR = "BUN_SCAN_FAIL_ON_SCANNER_ERROR"
@@ -20,6 +25,65 @@ async function cleanupConfigFiles(): Promise<void> {
 
 describe("Scanner", () => {
   let originalEnvValue: string | undefined
+  let server: Bun.Server<undefined>
+  let testDirectory: string
+  const originalDirectory = process.cwd()
+  let failRequests = false
+  let queries: OSVQuery[] = []
+  const fixtures = new Map<string, OSVVulnerability>(
+    ["test-package@1.0.0", "lodash@4.17.20", "express@4.18.0", "axios@1.5.0"].map((key) => [
+      key,
+      {
+        id: `fixture-${key}`,
+        summary: `Vulnerability in ${key}`,
+        modified: "2026-01-01T00:00:00Z",
+        database_specific: { severity: "HIGH" },
+      },
+    ]),
+  )
+
+  function findVulnerabilities(query: OSVQuery): OSVVulnerability[] {
+    queries.push(query)
+    const vulnerability = fixtures.get(`${query.package?.name}@${query.version}`)
+    return vulnerability ? [vulnerability] : []
+  }
+
+  beforeAll(async () => {
+    testDirectory = await mkdtemp(join(tmpdir(), "bun-scan-scanner-test-"))
+    process.chdir(testDirectory)
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (failRequests) return new Response("fixture query failure", { status: 400 })
+        const path = new URL(request.url).pathname
+        if (path === "/query") {
+          const query = OSVQuerySchema.parse(await request.json())
+          return Response.json({ vulns: findVulnerabilities(query) })
+        }
+        if (path === "/querybatch") {
+          const batch = OSVBatchQuerySchema.parse(await request.json())
+          return Response.json({
+            results: batch.queries.map((query) => ({
+              vulns: findVulnerabilities(query).map(({ id, modified }) => ({ id, modified })),
+            })),
+          })
+        }
+        if (path.startsWith("/vulns/")) {
+          const id = decodeURIComponent(path.slice("/vulns/".length))
+          const vulnerability = [...fixtures.values()].find((vuln) => vuln.id === id)
+          if (vulnerability) return Response.json(vulnerability)
+        }
+        return new Response("unknown fixture request", { status: 404 })
+      },
+    })
+  })
+
+  afterAll(async () => {
+    await server.stop(true)
+    process.chdir(originalDirectory)
+    await rm(testDirectory, { recursive: true, force: true })
+  })
 
   beforeEach(async () => {
     // Snapshot the original env value for test isolation
@@ -27,6 +91,19 @@ describe("Scanner", () => {
     delete Bun.env[ENV_VAR]
     // Ensure filesystem isolation - remove any ambient config files
     await cleanupConfigFiles()
+    failRequests = false
+    queries = []
+    await Bun.write(
+      ".bun-scan.json",
+      JSON.stringify({
+        source: "osv",
+        osv: {
+          apiBaseUrl: server.url.href.replace(/\/$/, ""),
+          disableBatch: false,
+          timeoutMs: 1000,
+        },
+      }),
+    )
   })
 
   afterEach(async () => {
@@ -79,7 +156,8 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
+      expect(result).toEqual([])
+      expect(queries.map((query) => query.package?.name)).toEqual(["safe-package"])
     })
 
     test("returns array of security advisories", async () => {
@@ -94,7 +172,7 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
+      expect(result.map((advisory) => advisory.id)).toEqual(["fixture-test-package@1.0.0"])
 
       // Each advisory should have required fields
       for (const advisory of result) {
@@ -125,8 +203,10 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
-      // Deduplication should be handled internally
+      expect(result).toEqual([])
+      expect(queries.map((query) => [query.package?.name, query.version])).toEqual([
+        ["lodash", "4.17.21"],
+      ])
     })
 
     test("handles different versions of same package", async () => {
@@ -147,7 +227,8 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
+      expect(result.map((advisory) => advisory.id)).toEqual(["fixture-lodash@4.17.20"])
+      expect(queries.map((query) => query.version)).toEqual(["4.17.20", "4.17.21"])
     })
   })
 
@@ -176,7 +257,11 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
+      expect(result.map(({ id, package: name, level }) => ({ id, package: name, level }))).toEqual([
+        { id: "fixture-express@4.18.0", package: "express", level: "fatal" },
+        { id: "fixture-axios@1.5.0", package: "axios", level: "fatal" },
+      ])
+      expect(queries.map((query) => query.package?.name)).toEqual(["express", "lodash", "axios"])
     })
 
     test("handles large package list", async () => {
@@ -193,14 +278,17 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
+      expect(result).toEqual([])
+      expect(queries).toHaveLength(50)
     })
   })
 
   describe("Fail-Safe Behavior", () => {
+    beforeEach(() => {
+      failRequests = true
+    })
+
     test("returns empty array on error (fail-safe)", async () => {
-      // This test verifies fail-safe behavior exists
-      // The scanner should never throw, always return array
       const packages: Bun.Security.Package[] = [
         {
           name: "test",
@@ -215,7 +303,7 @@ describe("Scanner", () => {
       expect(result).toEqual([])
     })
 
-    test("never throws errors", async () => {
+    test("does not throw on query errors in lenient mode", async () => {
       const packages: Bun.Security.Package[] = [
         {
           name: "any-package",
@@ -225,8 +313,7 @@ describe("Scanner", () => {
         },
       ]
 
-      // Should not throw regardless of API state
-      await expect(scanner.scan({ packages })).resolves.toBeDefined()
+      await expect(scanner.scan({ packages })).resolves.toEqual([])
     })
   })
 
@@ -243,6 +330,7 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
+      expect(result).toHaveLength(1)
       for (const advisory of result) {
         // Required fields per SecurityAdvisory (extends Bun.Security.Advisory)
         expect(typeof advisory.id).toBe("string")
@@ -260,9 +348,9 @@ describe("Scanner", () => {
       const packages: Bun.Security.Package[] = [
         {
           name: "lodash",
-          version: "4.17.21",
+          version: "4.17.20",
           requestedRange: "^4.0.0",
-          tarball: "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz",
+          tarball: "https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz",
         },
       ]
 
@@ -271,6 +359,7 @@ describe("Scanner", () => {
       const ids = result.map((advisory) => advisory.id)
       const uniqueIds = [...new Set(ids)]
 
+      expect(ids).toEqual(["fixture-lodash@4.17.20"])
       expect(ids.length).toBe(uniqueIds.length)
     })
   })
@@ -288,7 +377,10 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
+      expect(result).toEqual([])
+      expect(queries.map((query) => [query.package?.name, query.version])).toEqual(
+        packages.map((pkg) => [pkg.name, pkg.version]),
+      )
     })
 
     test("handles pre-release versions", async () => {
@@ -303,7 +395,10 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
+      expect(result).toEqual([])
+      expect(queries.map((query) => [query.package?.name, query.version])).toEqual(
+        packages.map((pkg) => [pkg.name, pkg.version]),
+      )
     })
 
     test("handles version with build metadata", async () => {
@@ -318,7 +413,10 @@ describe("Scanner", () => {
 
       const result = await scanner.scan({ packages })
 
-      expect(Array.isArray(result)).toBe(true)
+      expect(result).toEqual([])
+      expect(queries.map((query) => [query.package?.name, query.version])).toEqual(
+        packages.map((pkg) => [pkg.name, pkg.version]),
+      )
     })
   })
 

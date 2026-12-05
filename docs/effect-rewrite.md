@@ -51,7 +51,7 @@ Useful contracts already cover strict versus lenient behaviour, environment over
 The suite also has weaknesses:
 
 - The old CVSS fixture appended `/9.8` to a vector, hiding broken scoring. [Severity tests](../packages/source-osv/src/__tests__/severity.test.ts) now cover standard v2–v4 vectors and malformed scores. Preserve these corrected expectations during migration.
-- Several [scanner tests](../packages/scanner/src/__tests__/scanner.test.ts) assert only that the result is an array. A fail-open empty result can satisfy them even when no useful scan occurred. Some call the live network.
+- The [scanner tests](../packages/scanner/src/__tests__/scanner.test.ts) previously called live OSV and often asserted only that the result was an array. A CI timeout prompted replacing those calls with a local HTTP fixture and adding exact finding and query assertions. Preserve this deterministic coverage during migration.
 - Failure tests mutate global fetch and sleep behaviour. Move those test arrangements to injected services as the implementation changes.
 - [Export tests](../packages/scanner/src/__tests__/types-sync.test.ts) check runtime names. They do not prove the handwritten declarations match actual signatures. Add a consumer typecheck against the built package.
 
