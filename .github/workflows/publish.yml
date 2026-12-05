@@ -33,13 +33,14 @@ jobs:
         with:
           node-version: "24.x"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
 
       - name: Verify release tag matches package.json version
         if: github.event_name == 'release'
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-
-          TAG_NAME='${{ github.event.release.tag_name }}'
           if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             echo "Release tag must look like vX.Y.Z, got: $TAG_NAME"
             exit 1
@@ -61,6 +62,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
+          no-cache: true
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -99,9 +101,13 @@ jobs:
       - name: Publish (dry-run)
         if: github.event_name == 'workflow_dispatch' && inputs.publish != 'true'
         working-directory: packages/scanner
-        run: npm publish --access public --tag ${{ steps.npm-tag.outputs.tag }} --dry-run
+        env:
+          NPM_TAG: ${{ steps.npm-tag.outputs.tag }}
+        run: npm publish --access public --tag "$NPM_TAG" --dry-run
 
       - name: Publish
         if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish == 'true')
         working-directory: packages/scanner
-        run: npm publish --access public --tag ${{ steps.npm-tag.outputs.tag }}
+        env:
+          NPM_TAG: ${{ steps.npm-tag.outputs.tag }}
+        run: npm publish --access public --tag "$NPM_TAG"
