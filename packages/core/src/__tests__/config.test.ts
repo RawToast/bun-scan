@@ -185,8 +185,7 @@ describe("TOCTOU race condition handling in strict mode", () => {
         jsonCalled = true
         callOrder.push("json")
         // File "disappeared" by the time we try to read it - simulate ENOENT
-        const error = new Error("No such file or directory") as Error & { code: string }
-        error.code = "ENOENT"
+        const error = Object.assign(new Error("No such file or directory"), { code: "ENOENT" })
         throw error
       },
     }
@@ -279,8 +278,7 @@ describe("TOCTOU race condition handling in strict mode", () => {
     const mockFile = {
       exists: async () => true,
       json: async () => {
-        const error = new Error("Permission denied") as Error & { code: string }
-        error.code = "EACCES"
+        const error = Object.assign(new Error("Permission denied"), { code: "EACCES" })
         throw error
       },
     }

@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 import "@repo/core"
+import type { SecurityAdvisory } from "@repo/core"
 import { ENV, loadConfig, logger, CONFIG_DEFAULTS, parseEnvBoolean } from "@repo/core"
 import { createSources } from "./sources/factory.js"
 import { createMultiSourceScanner } from "./sources/multi.js"
@@ -48,10 +49,13 @@ export type { MultiSourceScanner, MultiSourceScannerOptions } from "./sources/mu
  * Bun Security Scanner with configurable vulnerability sources
  * Supports OSV.dev, npm Registry, or both
  */
-export const scanner: Bun.Security.Scanner = {
+export const scanner = {
   version: "1",
 
-  async scan({ packages }) {
+  async scan(
+    this: void,
+    { packages }: Parameters<Bun.Security.Scanner["scan"]>[0],
+  ): Promise<SecurityAdvisory[]> {
     // Resolve strict mode from env first (bootstrap — always available)
     // Env var is the escape hatch and overrides config file later
     let failOnScannerError = parseEnvBoolean(ENV.FAIL_ON_SCANNER_ERROR) === true
@@ -122,7 +126,7 @@ export const scanner: Bun.Security.Scanner = {
       return []
     }
   },
-}
+} satisfies Bun.Security.Scanner
 
 // CLI entry point
 if (import.meta.main) {

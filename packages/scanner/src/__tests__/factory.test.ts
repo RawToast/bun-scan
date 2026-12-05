@@ -17,8 +17,8 @@ describe("createSource", () => {
   })
 
   test("throws for invalid source type", () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(() => createSource("invalid" as any, emptyConfig)).toThrow()
+    // @ts-expect-error - exercise runtime rejection of an invalid source
+    expect(() => createSource("invalid", emptyConfig)).toThrow()
   })
 })
 

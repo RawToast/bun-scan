@@ -1,3 +1,4 @@
+import { z } from "zod"
 import { scanner } from "./index.js"
 import { logger } from "@repo/core"
 
@@ -93,6 +94,12 @@ async function testPackages(packageSpecs: string[]) {
   }
 }
 
+const PackageJsonSchema = z.object({
+  dependencies: z.record(z.string(), z.string()).optional(),
+  devDependencies: z.record(z.string(), z.string()).optional(),
+  peerDependencies: z.record(z.string(), z.string()).optional(),
+})
+
 async function scanPackageJson(packageJsonPath: string) {
   try {
     const file = Bun.file(packageJsonPath)
@@ -100,7 +107,8 @@ async function scanPackageJson(packageJsonPath: string) {
       exitWithError(`Package.json file not found: ${packageJsonPath}`)
     }
 
-    const packageJson = await file.json()
+    const content: unknown = await file.json()
+    const packageJson = PackageJsonSchema.parse(content)
     const dependencies = {
       ...packageJson.dependencies,
       ...packageJson.devDependencies,
@@ -111,7 +119,7 @@ async function scanPackageJson(packageJsonPath: string) {
     for (const [name, versionRange] of Object.entries(dependencies)) {
       // For demo purposes, use the range as the version
       // In reality, you'd need to resolve the actual installed version
-      let version = versionRange as string
+      let version = versionRange
 
       // Clean up common version prefixes
       version = version.replace(/^[~^]/, "")
@@ -119,7 +127,7 @@ async function scanPackageJson(packageJsonPath: string) {
       packages.push({
         name,
         version,
-        requestedRange: versionRange as string,
+        requestedRange: versionRange,
         tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
       })
     }
@@ -142,6 +150,10 @@ export async function runCli() {
   }
 
   const command = args[0]
+  if (command === undefined) {
+    printUsage()
+    return
+  }
   const commandArgs = args.slice(1)
 
   switch (command) {

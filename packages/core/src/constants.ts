@@ -93,7 +93,15 @@ export const ENV = {
 /**
  * Get configuration value with environment variable override
  */
-export function getConfig<T>(envVar: string, defaultValue: T, parser?: (value: string) => T): T {
+export function getConfig(envVar: string, defaultValue: number): number
+export function getConfig(envVar: string, defaultValue: boolean): boolean
+export function getConfig(envVar: string, defaultValue: string): string
+export function getConfig<T>(envVar: string, defaultValue: T, parser: (value: string) => T): T
+export function getConfig(
+  envVar: string,
+  defaultValue: unknown,
+  parser?: (value: string) => unknown,
+): unknown {
   const envValue = Bun.env[envVar]
   if (!envValue) return defaultValue
 
@@ -108,12 +116,12 @@ export function getConfig<T>(envVar: string, defaultValue: T, parser?: (value: s
   // Type-safe parsing for common types
   if (typeof defaultValue === "number") {
     const parsed = Number(envValue)
-    return (Number.isNaN(parsed) ? defaultValue : parsed) as T
+    return Number.isNaN(parsed) ? defaultValue : parsed
   }
 
   if (typeof defaultValue === "boolean") {
-    return (envValue.toLowerCase() === "true") as T
+    return envValue.toLowerCase() === "true"
   }
 
-  return envValue as T
+  return envValue
 }

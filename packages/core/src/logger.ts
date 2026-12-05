@@ -23,7 +23,12 @@ const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 } as const
 function parseLogLevel(level?: string): LogLevel | null {
   if (!level) return null
   const normalized = level.toLowerCase()
-  return normalized in LEVELS ? (normalized as LogLevel) : null
+  return normalized === "debug" ||
+    normalized === "info" ||
+    normalized === "warn" ||
+    normalized === "error"
+    ? normalized
+    : null
 }
 
 function safeStringify(obj: unknown): string {

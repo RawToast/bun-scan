@@ -25,7 +25,7 @@ export function createSource(
     case "npm":
       return createNpmSource({ ignore: ignoreConfig, npm: config.npm, failOnScannerError })
     default:
-      throw new Error(`Unknown source type: ${type}`)
+      throw new Error(`Unknown source type: ${String(type)}`)
   }
 }
 
@@ -51,6 +51,6 @@ export function createSources(
         createNpmSource({ ignore: ignoreConfig, npm: config.npm, failOnScannerError }),
       ]
     default:
-      throw new Error(`Unknown source type: ${type}`)
+      throw new Error(`Unknown source type: ${String(type)}`)
   }
 }

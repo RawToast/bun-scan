@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { resetSleep, setSleep } from "@repo/core"
-import type { SecurityAdvisory } from "@repo/core"
 import { scanner } from ".."
 
 const ENV_VAR = "BUN_SCAN_FAIL_ON_SCANNER_ERROR"
@@ -242,7 +241,7 @@ describe("Scanner", () => {
         },
       ]
 
-      const result = (await scanner.scan({ packages })) as SecurityAdvisory[]
+      const result = await scanner.scan({ packages })
 
       for (const advisory of result) {
         // Required fields per SecurityAdvisory (extends Bun.Security.Advisory)
@@ -267,7 +266,7 @@ describe("Scanner", () => {
         },
       ]
 
-      const result = (await scanner.scan({ packages })) as SecurityAdvisory[]
+      const result = await scanner.scan({ packages })
 
       const ids = result.map((advisory) => advisory.id)
       const uniqueIds = [...new Set(ids)]
