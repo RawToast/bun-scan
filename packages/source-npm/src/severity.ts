@@ -27,7 +27,7 @@ export function mapSeverityToLevel(severity: NpmSeverity): "fatal" | "warn" {
  * Fatal levels: critical, high
  */
 function isFatalSeverity(severity: NpmSeverity): severity is FatalSeverity {
-  return SECURITY.FATAL_SEVERITIES.includes(severity as FatalSeverity)
+  return SECURITY.FATAL_SEVERITIES.some((fatal) => fatal === severity)
 }
 
 /**

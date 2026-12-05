@@ -18,7 +18,6 @@ if (isMonorepoRoot) {
     cwd: rootDir,
   })
 
-  // eslint-disable-next-line no-process-exit
   process.exit(result.exitCode ?? 0)
 }
 

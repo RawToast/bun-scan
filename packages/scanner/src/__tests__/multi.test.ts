@@ -211,7 +211,8 @@ describe("MultiSourceScanner", () => {
         expect.unreachable("should have thrown")
       } catch (error) {
         expect(error).toBeInstanceOf(Error)
-        const message = (error as Error).message
+        if (!(error instanceof Error)) throw error
+        const message = error.message
 
         // Verify overall pattern matches
         expect(message).toMatch(/scan failed/i)
@@ -243,7 +244,8 @@ describe("MultiSourceScanner", () => {
         expect.unreachable("should have thrown")
       } catch (error) {
         expect(error).toBeInstanceOf(Error)
-        const message = (error as Error).message
+        if (!(error instanceof Error)) throw error
+        const message = error.message
         expect(message).toContain("osv")
         expect(message).toContain("connection refused")
       }

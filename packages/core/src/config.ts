@@ -163,8 +163,8 @@ export function parseEnvBoolean(envVar: string): boolean | undefined {
 function parseEnvLogLevel(envVar: string): Config["logLevel"] | undefined {
   const value = Bun.env[envVar]?.toLowerCase()
   if (!value) return undefined
-  if (["debug", "info", "warn", "error"].includes(value)) {
-    return value as Config["logLevel"]
+  if (value === "debug" || value === "info" || value === "warn" || value === "error") {
+    return value
   }
   return undefined
 }
@@ -281,7 +281,7 @@ async function tryLoadConfigFile(
       return null
     }
 
-    const content = await file.json()
+    const content: unknown = await file.json()
     const parsed = ConfigSchema.parse(content)
 
     logger.debug(`Loaded configuration from ${filename}`)

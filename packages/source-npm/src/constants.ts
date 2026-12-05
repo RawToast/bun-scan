@@ -69,30 +69,4 @@ export const ENV = {
   TIMEOUT_MS: "NPM_SCANNER_TIMEOUT_MS",
 } as const
 
-/**
- * Get configuration value with environment variable override
- */
-export function getConfig<T>(envVar: string, defaultValue: T, parser?: (value: string) => T): T {
-  const envValue = Bun.env[envVar]
-  if (!envValue) return defaultValue
-
-  if (parser) {
-    try {
-      return parser(envValue)
-    } catch {
-      return defaultValue
-    }
-  }
-
-  // Type-safe parsing for common types
-  if (typeof defaultValue === "number") {
-    const parsed = Number(envValue)
-    return (Number.isNaN(parsed) ? defaultValue : parsed) as T
-  }
-
-  if (typeof defaultValue === "boolean") {
-    return (envValue.toLowerCase() === "true") as T
-  }
-
-  return envValue as T
-}
+export { getConfig } from "@repo/core"

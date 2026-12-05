@@ -78,7 +78,7 @@ describe("Logger", () => {
       testLogger.info("test message")
 
       expect(spy).toHaveBeenCalled()
-      const call = spy.mock.calls[0]?.[0] as string
+      const call: unknown = spy.mock.calls[0]?.[0]
 
       expect(call).toMatch(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/)
       expect(call).toContain("OSV-INFO:")
@@ -94,7 +94,7 @@ describe("Logger", () => {
       testLogger.info("test", { key: "value", count: 42 })
 
       expect(spy).toHaveBeenCalled()
-      const call = spy.mock.calls[0]?.[0] as string
+      const call: unknown = spy.mock.calls[0]?.[0]
 
       expect(call).toContain("test")
       expect(call).toContain('"key":"value"')
@@ -113,7 +113,7 @@ describe("Logger", () => {
       testLogger.info("circular test", circular)
 
       expect(spy).toHaveBeenCalled()
-      const call = spy.mock.calls[0]?.[0] as string
+      const call: unknown = spy.mock.calls[0]?.[0]
 
       expect(call).toContain("[Circular]")
 

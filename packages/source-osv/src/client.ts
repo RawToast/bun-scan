@@ -149,7 +149,7 @@ export function createOSVClient(options: CreateOSVClientOptions = {}): OSVClient
       if (failOnError) {
         const rejections = chunkResults.filter((r) => r.status === "rejected")
         if (rejections.length > 0) {
-          const firstError = rejections[0]!.reason
+          const firstError: unknown = rejections[0]!.reason
           const message = firstError instanceof Error ? firstError.message : String(firstError)
           logger.error(`Failed to fetch vulnerability details (strict mode)`, {
             error: message,
@@ -289,7 +289,7 @@ export function createOSVClient(options: CreateOSVClientOptions = {}): OSVClient
     if (failOnError) {
       const rejections = responses.filter((r) => r.status === "rejected")
       if (rejections.length > 0) {
-        const firstError = rejections[0]!.reason
+        const firstError: unknown = rejections[0]!.reason
         const message = firstError instanceof Error ? firstError.message : String(firstError)
         logger.error(`Individual query failed (strict mode)`, {
           error: message,

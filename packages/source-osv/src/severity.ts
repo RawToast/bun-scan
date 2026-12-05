@@ -9,7 +9,7 @@ import type { OSVVulnerability } from "./schema.js"
  */
 export function mapSeverityToLevel(vuln: OSVVulnerability): "fatal" | "warn" {
   // Check database_specific.severity first (most authoritative)
-  const dbSeverity = vuln.database_specific?.severity
+  const dbSeverity: unknown = vuln.database_specific?.severity
   if (dbSeverity && isFatalSeverity(dbSeverity)) {
     logger.debug(`Vulnerability ${vuln.id} marked fatal due to database severity: ${dbSeverity}`)
     return "fatal"
@@ -34,7 +34,7 @@ export function mapSeverityToLevel(vuln: OSVVulnerability): "fatal" | "warn" {
  */
 function isFatalSeverity(severity: unknown): severity is FatalSeverity {
   return (
-    typeof severity === "string" && SECURITY.FATAL_SEVERITIES.includes(severity as FatalSeverity)
+    typeof severity === "string" && SECURITY.FATAL_SEVERITIES.some((fatal) => fatal === severity)
   )
 }
 
