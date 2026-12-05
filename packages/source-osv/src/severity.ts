@@ -1,3 +1,4 @@
+import { CVSS20, CVSS30, CVSS31, CVSS40 } from "@pandatix/js-cvss"
 import type { FatalSeverity } from "@repo/core"
 import { SECURITY, logger } from "@repo/core"
 
@@ -40,7 +41,7 @@ function isFatalSeverity(severity: unknown): severity is FatalSeverity {
 
 /**
  * Extract the highest CVSS score from severity array
- * Supports CVSS v2, v3.0, and v3.1 formats
+ * Supports CVSS v2, v3.0, v3.1, and v4.0 formats
  */
 function extractHighestCVSSScore(severities: OSVVulnerability["severity"]): number | null {
   if (!Array.isArray(severities)) return null
@@ -48,7 +49,7 @@ function extractHighestCVSSScore(severities: OSVVulnerability["severity"]): numb
   let highestScore: number | null = null
 
   for (const severity of severities) {
-    if (!severity.type.startsWith("CVSS")) continue
+    if (!["CVSS_V2", "CVSS_V3", "CVSS_V4"].includes(severity.type)) continue
 
     const score = parseCVSSScore(severity.score, severity.type)
     if (score !== null && (highestScore === null || score > highestScore)) {
@@ -60,30 +61,34 @@ function extractHighestCVSSScore(severities: OSVVulnerability["severity"]): numb
 }
 
 /**
- * Parse CVSS score from various formats
- * Handles CVSS:3.1/..., numeric scores, and other formats
+ * Calculate vector scores or validate a complete numeric score.
  */
 function parseCVSSScore(scoreString: string, type: string): number | null {
   try {
-    // Handle CVSS vector strings like "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/10.0"
-    if (scoreString.includes("CVSS:")) {
-      const vectorMatch = scoreString.match(/CVSS:[\d.]+\/.*?(\d+\.\d+|\d+)$/)
-      if (vectorMatch?.[1]) {
-        return parseFloat(vectorMatch[1])
+    const value = scoreString.trim()
+    let score: number
+    if (/^\d+(?:\.\d+)?$/.test(value)) {
+      score = Number(value)
+    } else if (type === "CVSS_V2") {
+      score = new CVSS20(value).BaseScore()
+    } else if (type === "CVSS_V3" && value.startsWith("CVSS:3.0/")) {
+      score = new CVSS30(value).BaseScore()
+    } else if (type === "CVSS_V3" && value.startsWith("CVSS:3.1/")) {
+      score = new CVSS31(value).BaseScore()
+    } else if (type === "CVSS_V4" && value.startsWith("CVSS:4.0/")) {
+      const vector = new CVSS40(value)
+      // Match v2/v3's base-score policy. Validate the full vector first, then
+      // leave threat and environmental metrics at their Not Defined defaults.
+      const base = new CVSS40()
+      for (const metric of ["AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA", "SC", "SI", "SA"]) {
+        base.Set(metric, vector.Get(metric))
       }
-
-      // Some CVSS strings have the score embedded differently
-      const scoreMatch = scoreString.match(/(\d+\.\d+|\d+)$/)
-      if (scoreMatch?.[1]) {
-        return parseFloat(scoreMatch[1])
-      }
+      score = base.Score()
+    } else {
+      return null
     }
 
-    // Handle plain numeric scores
-    const numericScore = parseFloat(scoreString)
-    if (!Number.isNaN(numericScore) && numericScore >= 0 && numericScore <= 10) {
-      return numericScore
-    }
+    if (Number.isFinite(score) && score >= 0 && score <= 10) return score
 
     logger.debug(`Failed to parse CVSS score`, { type, scoreString })
     return null

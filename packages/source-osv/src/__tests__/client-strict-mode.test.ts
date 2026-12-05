@@ -52,7 +52,7 @@ describe("OSVClient strict mode behavior", () => {
         makePackage("pkg-c", "3.0.0"),
       ]
 
-      await expect(client.queryVulnerabilities(packages)).rejects.toThrow(
+      await expect(client.queryMatches(packages)).rejects.toThrow(
         "Network error during batch query",
       )
     } finally {
@@ -82,7 +82,7 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
       // Should not throw, should return empty results
-      const result = await client.queryVulnerabilities(packages)
+      const result = await client.queryMatches(packages)
       expect(result).toEqual([])
     } finally {
       globalThis.fetch = originalFetch
@@ -114,7 +114,7 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0")]
 
       // Should throw because strict mode is enabled
-      await expect(client.queryVulnerabilities(packages)).rejects.toThrow(
+      await expect(client.queryMatches(packages)).rejects.toThrow(
         "Network error during individual query",
       )
     } finally {
@@ -156,7 +156,7 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0")]
 
       // Should not throw, should return empty results due to query failure being caught
-      const result = await client.queryVulnerabilities(packages)
+      const result = await client.queryMatches(packages)
       expect(result).toEqual([])
       expect(queryCallCount).toBeGreaterThan(0)
     } finally {
@@ -180,7 +180,7 @@ describe("OSVClient strict mode behavior", () => {
       if (urlStr.includes("querybatch")) {
         return new Response(
           JSON.stringify({
-            results: [{ vulns: [{ id: "CVE-2024-1234", modified: "2024-01-01T00:00:00Z" }] }],
+            results: [{ vulns: [{ id: "CVE-2024-1234", modified: "2024-01-01T00:00:00Z" }] }, {}],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         )
@@ -201,7 +201,7 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
       // Should throw in strict mode
-      await expect(client.queryVulnerabilities(packages)).rejects.toThrow(
+      await expect(client.queryMatches(packages)).rejects.toThrow(
         "Failed to fetch vulnerability details",
       )
     } finally {
@@ -224,7 +224,7 @@ describe("OSVClient strict mode behavior", () => {
       if (urlStr.includes("querybatch")) {
         return new Response(
           JSON.stringify({
-            results: [{ vulns: [{ id: "CVE-2024-1234", modified: "2024-01-01T00:00:00Z" }] }],
+            results: [{ vulns: [{ id: "CVE-2024-1234", modified: "2024-01-01T00:00:00Z" }] }, {}],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         )
@@ -245,7 +245,7 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
       // Should not throw, should return empty due to fetch failure
-      const result = await client.queryVulnerabilities(packages)
+      const result = await client.queryMatches(packages)
       expect(result).toEqual([])
     } finally {
       globalThis.fetch = originalFetch

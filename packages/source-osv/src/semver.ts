@@ -7,8 +7,8 @@ import type { OSVAffected } from "./schema.js"
  * Handles complex OSV range formats including introduced/fixed/last_affected events
  */
 export function isPackageAffected(pkg: Bun.Security.Package, affected: OSVAffected): boolean {
-  // Package name must match
-  if (affected.package.name !== pkg.name) {
+  // Bun packages belong to npm; identical names in other ecosystems are unrelated.
+  if (affected.package.ecosystem !== "npm" || affected.package.name !== pkg.name) {
     return false
   }
 

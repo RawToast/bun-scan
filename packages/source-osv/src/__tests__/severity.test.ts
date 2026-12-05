@@ -87,11 +87,52 @@ describe("mapSeverityToLevel", () => {
         severity: [
           {
             type: "CVSS_V3",
-            score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/9.8",
+            score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
           },
         ],
       }
       expect(mapSeverityToLevel(vuln)).toBe("fatal")
+    })
+
+    test.each([
+      ["CVSS_V2", "AV:N/AC:L/Au:N/C:C/I:C/A:C", "fatal"],
+      ["CVSS_V2", "AV:L/AC:H/Au:M/C:P/I:N/A:N", "warn"],
+      ["CVSS_V3", "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", "fatal"],
+      ["CVSS_V3", "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N", "warn"],
+      ["CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H", "fatal"],
+      ["CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N", "warn"],
+    ] as const)("scores %s vector %s as %s", (type, score, level) => {
+      expect(mapSeverityToLevel({ id: "vector", severity: [{ type, score }] })).toBe(level)
+    })
+
+    test.each(["/E:U", "/MVC:N/MVI:N/MVA:N"])(
+      "uses v4 base severity despite optional metrics %s",
+      (optionalMetrics) => {
+        const score =
+          "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:L/VA:H/SC:N/SI:N/SA:N" + optionalMetrics
+        expect(
+          mapSeverityToLevel({ id: "base-score", severity: [{ type: "CVSS_V4", score }] }),
+        ).toBe("fatal")
+      },
+    )
+
+    test("validates optional v4 metrics before calculating base severity", () => {
+      const score = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:L/VA:H/SC:N/SI:N/SA:N/E:invalid"
+      expect(
+        mapSeverityToLevel({ id: "invalid-optional", severity: [{ type: "CVSS_V4", score }] }),
+      ).toBe("warn")
+    })
+
+    test.each([
+      "9.8garbage",
+      "11",
+      "Infinity",
+      "CVSS:3.1/AV:N/9.8",
+      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/9.8",
+    ])("does not extract a score from malformed input %s", (score) => {
+      expect(mapSeverityToLevel({ id: "invalid", severity: [{ type: "CVSS_V3", score }] })).toBe(
+        "warn",
+      )
     })
   })
 

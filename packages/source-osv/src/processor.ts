@@ -1,9 +1,9 @@
 import type { OSVVulnerability } from "./schema.js"
+import type { OSVMatch } from "./client.js"
 import { isPackageAffected } from "./semver.js"
 import { mapSeverityToLevel } from "./severity.js"
 import {
   type IgnoreConfig,
-  type CompiledIgnoreConfig,
   type SecurityAdvisory,
   compileIgnoreConfig,
   shouldIgnoreVulnerability,
@@ -19,6 +19,7 @@ const CVE_HOSTS = new Set(["cve.mitre.org", "nvd.nist.gov"])
 
 /** Vulnerability Processor interface */
 export interface VulnerabilityProcessor {
+  processMatches(matches: OSVMatch[]): SecurityAdvisory[]
   processVulnerabilities(
     vulnerabilities: OSVVulnerability[],
     packages: Bun.Security.Package[],
@@ -33,7 +34,6 @@ export function createVulnerabilityProcessor(
   ignoreConfig: IgnoreConfig = {},
 ): VulnerabilityProcessor {
   const compiledIgnoreConfig = compileIgnoreConfig(ignoreConfig)
-  let ignoredCount = 0
 
   /**
    * Get the best URL to reference for this vulnerability
@@ -113,122 +113,56 @@ export function createVulnerabilityProcessor(
     }
   }
 
-  /**
-   * Process a single vulnerability against matching packages only
-   * Uses pre-built package index for O(1) name lookup instead of O(n) iteration
-   */
-  function processVulnerability(
-    vuln: OSVVulnerability,
-    packagesByName: Map<string, Bun.Security.Package[]>,
-    processedPairs: Set<string>,
-    compiledConfig: CompiledIgnoreConfig,
-  ): SecurityAdvisory[] {
+  /** Apply reporting policy to matches already confirmed by OSV. */
+  function processMatches(matches: OSVMatch[]): SecurityAdvisory[] {
     const advisories: SecurityAdvisory[] = []
+    const processedPairs = new Set<string>()
+    for (const { package: pkg, vulnerability: vuln } of matches) {
+      // Bun reports by package name. Retain exact versions until this conversion.
+      const pairKey = `${vuln.id}:${pkg.name}`
+      if (processedPairs.has(pairKey)) continue
+      processedPairs.add(pairKey)
 
-    if (!vuln.affected) {
-      logger.debug(`Vulnerability ${vuln.id} has no affected packages`)
-      return advisories
-    }
-
-    for (const affected of vuln.affected) {
-      // Only check packages that match by name (Issue 1 optimization)
-      const matchingPackages = packagesByName.get(affected.package.name)
-      if (!matchingPackages) {
+      const ignored = shouldIgnoreVulnerability(
+        vuln.id,
+        vuln.aliases,
+        pkg.name,
+        compiledIgnoreConfig,
+      )
+      if (ignored.ignored) {
+        logger.debug(`Ignoring ${vuln.id} for ${pkg.name}: ${ignored.reason}`)
         continue
       }
-
-      for (const pkg of matchingPackages) {
-        const pairKey = `${vuln.id}:${pkg.name}@${pkg.version}`
-
-        // Avoid duplicate advisories for same vulnerability+package
-        if (processedPairs.has(pairKey)) {
-          continue
-        }
-
-        if (isPackageAffected(pkg, affected)) {
-          // Check if this vulnerability should be ignored
-          const ignoreResult = shouldIgnoreVulnerability(
-            vuln.id,
-            vuln.aliases,
-            pkg.name,
-            compiledConfig,
-          )
-
-          if (ignoreResult.ignored) {
-            logger.debug(`Ignoring ${vuln.id} for ${pkg.name}: ${ignoreResult.reason}`)
-            ignoredCount++
-            processedPairs.add(pairKey)
-            continue
-          }
-
-          const advisory = createAdvisory(vuln, pkg)
-          advisories.push(advisory)
-          processedPairs.add(pairKey)
-
-          logger.debug(`Created advisory for ${pkg.name}@${pkg.version}`, {
-            vulnerability: vuln.id,
-            level: advisory.level,
-          })
-
-          // Only create one advisory per package per vulnerability
-          break
-        }
-      }
+      advisories.push(createAdvisory(vuln, pkg))
     }
-
     return advisories
   }
 
   /**
-   * Convert OSV vulnerabilities to Bun security advisories
-   * Matches vulnerabilities against input packages and generates appropriate advisories
+   * Match standalone vulnerability records locally when no query association exists.
+   * The scanner uses processMatches to preserve OSV's authoritative query results.
    */
   function processVulnerabilities(
     vulnerabilities: OSVVulnerability[],
     packages: Bun.Security.Package[],
   ): SecurityAdvisory[] {
-    if (vulnerabilities.length === 0 || packages.length === 0) {
-      return []
-    }
-
-    logger.debug(
-      `Processing ${vulnerabilities.length} vulnerabilities against ${packages.length} packages`,
-    )
-
-    // Build package index for O(1) lookup by name (Issue 1 optimization)
     const packagesByName = new Map<string, Bun.Security.Package[]>()
     for (const pkg of packages) {
       const existing = packagesByName.get(pkg.name)
-      if (existing) {
-        existing.push(pkg)
-      } else {
-        packagesByName.set(pkg.name, [pkg])
+      if (existing) existing.push(pkg)
+      else packagesByName.set(pkg.name, [pkg])
+    }
+
+    const matches: OSVMatch[] = []
+    for (const vulnerability of vulnerabilities) {
+      for (const affected of vulnerability.affected ?? []) {
+        for (const pkg of packagesByName.get(affected.package.name) ?? []) {
+          if (isPackageAffected(pkg, affected)) matches.push({ package: pkg, vulnerability })
+        }
       }
     }
-
-    const advisories: SecurityAdvisory[] = []
-    const processedPairs = new Set<string>() // Track processed vuln+package pairs
-    ignoredCount = 0
-
-    for (const vuln of vulnerabilities) {
-      const vulnAdvisories = processVulnerability(
-        vuln,
-        packagesByName,
-        processedPairs,
-        compiledIgnoreConfig,
-      )
-      advisories.push(...vulnAdvisories)
-    }
-
-    if (ignoredCount > 0) {
-      logger.debug(`Ignored ${ignoredCount} vulnerabilities based on config`)
-    }
-
-    logger.debug(`Generated ${advisories.length} security advisories`)
-    return advisories
+    return processMatches(matches)
   }
 
-  return {
-    processVulnerabilities,
-  }
+  return { processMatches, processVulnerabilities }
 }

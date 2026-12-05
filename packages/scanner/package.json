@@ -31,7 +31,8 @@
     "bun-scan": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "THIRD_PARTY_NOTICES"
   ],
   "type": "module",
   "types": "./dist/index.d.ts",

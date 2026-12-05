@@ -1,24 +1,31 @@
-import type { OSVQuery, OSVVulnerability } from "./schema.js"
-import { OSVResponseSchema, OSVBatchResponseSchema, OSVVulnerabilitySchema } from "./schema.js"
 import type { OsvConfig } from "@repo/core"
 import { OSV_API, HTTP, PERFORMANCE, CONFIG_DEFAULTS, withRetry, logger } from "@repo/core"
+import type { OSVQuery, OSVBatchResponse, OSVVulnerability } from "./schema.js"
+import { OSVResponseSchema, OSVBatchResponseSchema, OSVVulnerabilitySchema } from "./schema.js"
 
-/** OSV Client interface */
-export interface OSVClient {
-  queryVulnerabilities(packages: Bun.Security.Package[]): Promise<OSVVulnerability[]>
+/** A vulnerability returned by OSV for this exact npm package and version. */
+export interface OSVMatch {
+  package: Bun.Security.Package
+  vulnerability: OSVVulnerability
 }
 
-/** Options for creating OSV client */
+export interface OSVClient {
+  queryMatches(packages: Bun.Security.Package[]): Promise<OSVMatch[]>
+}
+
 export interface CreateOSVClientOptions {
   osv?: OsvConfig
-  /** When true, throw on internal errors (batch/query failures) instead of continuing with partial results */
+  /** Reject incomplete scans instead of returning available findings. */
   failOnScannerError?: boolean
 }
 
-/**
- * Create an OSV API Client
- * Handles all communication with OSV.dev API including batch queries and individual lookups
- */
+interface PendingQuery {
+  package: Bun.Security.Package
+  query: OSVQuery
+  seenTokens: Set<string>
+}
+
+/** Query OSV while retaining the package association established by each response. */
 export function createOSVClient(options: CreateOSVClientOptions = {}): OSVClient {
   const osvConfig = options.osv ?? CONFIG_DEFAULTS.osv
   const baseUrl = osvConfig.apiBaseUrl ?? OSV_API.BASE_URL
@@ -26,325 +33,168 @@ export function createOSVClient(options: CreateOSVClientOptions = {}): OSVClient
   const useBatch = !(osvConfig.disableBatch ?? false)
   const failOnError = options.failOnScannerError ?? false
 
-  /**
-   * Deduplicate packages by name@version to avoid redundant queries
-   */
-  function deduplicatePackages(packages: Bun.Security.Package[]): Bun.Security.Package[] {
-    const packageMap = new Map<string, Bun.Security.Package>()
-
-    for (const pkg of packages) {
-      const key = `${pkg.name}@${pkg.version}`
-      if (!packageMap.has(key)) {
-        packageMap.set(key, pkg)
-      }
-    }
-
-    const uniquePackages = Array.from(packageMap.values())
-
-    if (uniquePackages.length < packages.length) {
-      logger.debug(
-        `Deduplicated ${packages.length} packages to ${uniquePackages.length} unique packages`,
-      )
-    }
-
-    return uniquePackages
+  function handleFailure(context: string, error: unknown): void {
+    logger.warn(context, { error: error instanceof Error ? error.message : String(error) })
+    if (failOnError) throw error
   }
 
-  /**
-   * Execute a single batch query
-   */
-  async function executeBatchQuery(queries: OSVQuery[]): Promise<string[]> {
-    const vulnerabilityIds: string[] = []
-
-    const response = await withRetry(async () => {
-      const res = await fetch(`${baseUrl}/querybatch`, {
-        method: "POST",
-        headers: {
-          "Content-Type": HTTP.CONTENT_TYPE,
-          "User-Agent": HTTP.USER_AGENT,
-        },
-        body: JSON.stringify({ queries }),
+  async function request<T>(
+    path: string,
+    decode: (data: unknown) => T,
+    body?: unknown,
+  ): Promise<T> {
+    return await withRetry(async () => {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "Content-Type": HTTP.CONTENT_TYPE, "User-Agent": HTTP.USER_AGENT },
+        body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeout),
       })
-
-      if (!res.ok) {
-        throw new Error(`OSV API returned ${res.status}: ${res.statusText}`)
+      if (!response.ok) {
+        throw new Error(`OSV API returned ${response.status}: ${response.statusText}`)
       }
-
-      return res
-    }, `OSV batch query (${queries.length} packages)`)
-
-    const data = await response.json()
-    const parsed = OSVBatchResponseSchema.parse(data)
-
-    // Extract vulnerability IDs from batch response
-    for (const result of parsed.results) {
-      if (result.vulns) {
-        vulnerabilityIds.push(...result.vulns.map((v) => v.id))
-      }
-    }
-
-    const vulnCount = parsed.results.reduce((sum, r) => sum + (r.vulns?.length || 0), 0)
-    logger.debug(`Batch query found ${vulnCount} vulnerabilities across ${queries.length} packages`)
-
-    return [...new Set(vulnerabilityIds)] // Deduplicate IDs
+      return decode(await response.json())
+    }, `OSV ${path}`)
   }
 
-  /**
-   * Fetch a single vulnerability by ID
-   */
-  async function fetchSingleVulnerability(id: string): Promise<OSVVulnerability | null> {
-    try {
-      return await withRetry(async () => {
-        const response = await fetch(`${baseUrl}/vulns/${id}`, {
-          headers: {
-            "User-Agent": HTTP.USER_AGENT,
-          },
-          signal: AbortSignal.timeout(timeout),
-        })
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`)
-        }
-
-        const data = await response.json()
-        return OSVVulnerabilitySchema.parse(data)
-      }, `Get vulnerability ${id}`)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-
-      // Strict mode: rethrow instead of continuing with partial results
-      if (failOnError) {
-        logger.error(`Failed to fetch vulnerability ${id} (strict mode)`, {
-          error: message,
-        })
-        throw error
-      }
-
-      logger.warn(`Failed to fetch vulnerability ${id}`, {
-        error: message,
-      })
-      return null
+  function createQuery(pkg: Bun.Security.Package): OSVQuery {
+    return {
+      package: { name: pkg.name, ecosystem: OSV_API.DEFAULT_ECOSYSTEM },
+      version: pkg.version,
     }
   }
 
-  /**
-   * Fetch detailed vulnerability information by IDs
-   */
-  async function fetchVulnerabilityDetails(ids: string[]): Promise<OSVVulnerability[]> {
-    if (ids.length === 0) return []
+  async function executeBatchQuery(queries: OSVQuery[]): Promise<OSVBatchResponse["results"]> {
+    const parsed = await request("/querybatch", (data) => OSVBatchResponseSchema.parse(data), {
+      queries,
+    })
+    // An omitted result shifts every subsequent association. Never guess which query it belongs to.
+    if (parsed.results.length !== queries.length) {
+      throw new Error(
+        `OSV batch returned ${parsed.results.length} results for ${queries.length} queries`,
+      )
+    }
+    return parsed.results
+  }
 
-    const uniqueIds = [...new Set(ids)] // Deduplicate requests
-    logger.debug(`Fetching details for ${uniqueIds.length} vulnerabilities`)
-
-    // Process in smaller chunks to avoid overwhelming the API
-    const chunkSize = PERFORMANCE.MAX_CONCURRENT_DETAILS
-    const vulnerabilities: OSVVulnerability[] = []
-
-    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
-      const chunk = uniqueIds.slice(i, i + chunkSize)
-      const chunkResults = await Promise.allSettled(chunk.map((id) => fetchSingleVulnerability(id)))
-
-      // In strict mode, any detail-fetch failure must reject the entire operation
-      if (failOnError) {
-        const rejections = chunkResults.filter((r) => r.status === "rejected")
-        if (rejections.length > 0) {
-          const firstError: unknown = rejections[0]!.reason
-          const message = firstError instanceof Error ? firstError.message : String(firstError)
-          logger.error(`Failed to fetch vulnerability details (strict mode)`, {
-            error: message,
-            failedCount: rejections.length,
-          })
-          throw firstError
-        }
-      }
-
-      for (const result of chunkResults) {
-        if (result.status === "fulfilled" && result.value) {
-          vulnerabilities.push(result.value)
-        }
+  async function fetchVulnerabilityDetails(ids: string[]): Promise<Map<string, OSVVulnerability>> {
+    const vulnerabilities = new Map<string, OSVVulnerability>()
+    const uniqueIds = [...new Set(ids)]
+    for (let i = 0; i < uniqueIds.length; i += PERFORMANCE.MAX_CONCURRENT_DETAILS) {
+      const chunk = uniqueIds.slice(i, i + PERFORMANCE.MAX_CONCURRENT_DETAILS)
+      const results = await Promise.allSettled(
+        chunk.map((id) =>
+          request(`/vulns/${encodeURIComponent(id)}`, (data) => {
+            const vuln = OSVVulnerabilitySchema.parse(data)
+            if (vuln.id !== id)
+              throw new Error(`OSV detail ID ${vuln.id} does not match requested ID ${id}`)
+            return vuln
+          }),
+        ),
+      )
+      for (const result of results) {
+        if (result.status === "fulfilled") vulnerabilities.set(result.value.id, result.value)
+        else handleFailure("Failed to fetch vulnerability details", result.reason)
       }
     }
-
-    logger.debug(`Retrieved ${vulnerabilities.length}/${uniqueIds.length} vulnerability details`)
     return vulnerabilities
   }
 
-  /**
-   * Use batch API for efficient querying
-   * Follows OSV.dev recommended pattern: batch query -> individual details
-   */
-  async function queryWithBatch(queries: OSVQuery[]): Promise<OSVVulnerability[]> {
-    const vulnerabilityIds: string[] = []
+  async function queryWithBatch(packages: Bun.Security.Package[]): Promise<OSVMatch[]> {
+    const idsByPackage = new Map<Bun.Security.Package, Set<string>>()
+    for (let i = 0; i < packages.length; i += OSV_API.MAX_BATCH_SIZE) {
+      let pending: PendingQuery[] = packages.slice(i, i + OSV_API.MAX_BATCH_SIZE).map((pkg) => ({
+        package: pkg,
+        query: createQuery(pkg),
+        seenTokens: new Set<string>(),
+      }))
 
-    // Process queries in batches
-    for (let i = 0; i < queries.length; i += OSV_API.MAX_BATCH_SIZE) {
-      const batchQueries = queries.slice(i, i + OSV_API.MAX_BATCH_SIZE)
-
-      try {
-        const batchIds = await executeBatchQuery(batchQueries)
-        vulnerabilityIds.push(...batchIds)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-
-        // Strict mode: rethrow instead of continuing with next batch
-        if (failOnError) {
-          logger.error(`Batch query failed for ${batchQueries.length} packages (strict mode)`, {
-            error: message,
-            startIndex: i,
-          })
-          throw error
+      while (pending.length > 0) {
+        let results: OSVBatchResponse["results"]
+        try {
+          results = await executeBatchQuery(pending.map((entry) => entry.query))
+        } catch (error) {
+          handleFailure("OSV batch query failed", error)
+          break
         }
 
-        logger.error(`Batch query failed for ${batchQueries.length} packages`, {
-          error: message,
-          startIndex: i,
-        })
-        // Continue with next batch rather than failing completely
+        const next: PendingQuery[] = []
+        for (const [index, entry] of pending.entries()) {
+          // The boundary check above guarantees one result for every pending query.
+          const result = results[index]!
+          const ids = idsByPackage.get(entry.package) ?? new Set<string>()
+          for (const vuln of result.vulns ?? []) ids.add(vuln.id)
+          idsByPackage.set(entry.package, ids)
+
+          const token = result.next_page_token
+          if (!token) continue
+          if (entry.seenTokens.has(token)) {
+            handleFailure(
+              `OSV pagination failed for ${entry.package.name}`,
+              new Error("OSV repeated a pagination token"),
+            )
+            continue
+          }
+          entry.seenTokens.add(token)
+          next.push({ ...entry, query: { ...entry.query, page_token: token } })
+        }
+        pending = next
       }
     }
 
-    // Fetch detailed vulnerability information
-    return await fetchVulnerabilityDetails(vulnerabilityIds)
+    const details = await fetchVulnerabilityDetails(
+      [...idsByPackage.values()].flatMap((ids) => [...ids]),
+    )
+    const matches: OSVMatch[] = []
+    for (const [pkg, ids] of idsByPackage) {
+      for (const id of ids) {
+        const vulnerability = details.get(id)
+        if (vulnerability) matches.push({ package: pkg, vulnerability })
+      }
+    }
+    return matches
   }
 
-  /**
-   * Query a single package with pagination support
-   */
-  async function querySinglePackage(query: OSVQuery): Promise<OSVVulnerability[]> {
-    const allVulns: OSVVulnerability[] = []
-    let currentQuery = { ...query }
-
+  async function querySinglePackage(pkg: Bun.Security.Package): Promise<OSVMatch[]> {
+    const vulnerabilities = new Map<string, OSVVulnerability>()
+    let query = createQuery(pkg)
+    const seenTokens = new Set<string>()
     while (true) {
       try {
-        const response = await withRetry(
-          async () => {
-            const res = await fetch(`${baseUrl}/query`, {
-              method: "POST",
-              headers: {
-                "Content-Type": HTTP.CONTENT_TYPE,
-                "User-Agent": HTTP.USER_AGENT,
-              },
-              body: JSON.stringify(currentQuery),
-              signal: AbortSignal.timeout(timeout),
-            })
-
-            if (!res.ok) {
-              throw new Error(`HTTP ${res.status}: ${res.statusText}`)
-            }
-
-            return res
-          },
-          `OSV query for ${query.package?.name || "unknown"}@${query.version || "unknown"}`,
-        )
-
-        const data = await response.json()
-        const parsed = OSVResponseSchema.parse(data)
-
-        // Add vulnerabilities from this page
-        if (parsed.vulns) {
-          allVulns.push(...parsed.vulns)
-        }
-
-        // Check for pagination
-        if (parsed.next_page_token) {
-          currentQuery = { ...query, page_token: parsed.next_page_token }
-        } else {
-          break // No more pages
-        }
+        const parsed = await request("/query", (data) => OSVResponseSchema.parse(data), query)
+        for (const vulnerability of parsed.vulns ?? [])
+          vulnerabilities.set(vulnerability.id, vulnerability)
+        const token = parsed.next_page_token
+        if (!token) break
+        if (seenTokens.has(token)) throw new Error("OSV repeated a pagination token")
+        seenTokens.add(token)
+        query = { ...query, page_token: token }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-
-        // In strict mode, any single-package query failure must reject the entire operation
-        if (failOnError) {
-          logger.error(
-            `Query failed for ${query.package?.name || "unknown"}@${query.version || "unknown"} (strict mode)`,
-            {
-              error: message,
-            },
-          )
-          throw error
-        }
-
-        logger.warn(
-          `Query failed for ${query.package?.name || "unknown"}@${query.version || "unknown"}`,
-          {
-            error: message,
-          },
-        )
-        break // Exit pagination loop on error
+        handleFailure(`OSV query failed for ${pkg.name}@${pkg.version}`, error)
+        break
       }
     }
-
-    return allVulns
+    return [...vulnerabilities.values()].map((vulnerability) => ({ package: pkg, vulnerability }))
   }
 
-  /**
-   * Query packages individually (fallback method)
-   */
-  async function queryIndividually(queries: OSVQuery[]): Promise<OSVVulnerability[]> {
-    const responses = await Promise.allSettled(queries.map((query) => querySinglePackage(query)))
+  async function queryMatches(packages: Bun.Security.Package[]): Promise<OSVMatch[]> {
+    const uniquePackages = [
+      ...new Map(packages.map((pkg) => [`${pkg.name}@${pkg.version}`, pkg])).values(),
+    ]
+    if (useBatch && uniquePackages.length > 1) return await queryWithBatch(uniquePackages)
 
-    // In strict mode, any individual-query failure must reject the entire operation
-    if (failOnError) {
-      const rejections = responses.filter((r) => r.status === "rejected")
-      if (rejections.length > 0) {
-        const firstError: unknown = rejections[0]!.reason
-        const message = firstError instanceof Error ? firstError.message : String(firstError)
-        logger.error(`Individual query failed (strict mode)`, {
-          error: message,
-          failedCount: rejections.length,
-        })
-        throw firstError
+    const matches: OSVMatch[] = []
+    for (let i = 0; i < uniquePackages.length; i += PERFORMANCE.MAX_CONCURRENT_DETAILS) {
+      const chunk = uniquePackages.slice(i, i + PERFORMANCE.MAX_CONCURRENT_DETAILS)
+      const results = await Promise.allSettled(chunk.map(querySinglePackage))
+      for (const result of results) {
+        if (result.status === "fulfilled") matches.push(...result.value)
+        // querySinglePackage already logged the failure and applied strict mode.
+        else throw result.reason
       }
     }
-
-    const vulnerabilities: OSVVulnerability[] = []
-    let successCount = 0
-
-    for (const response of responses) {
-      if (response.status === "fulfilled") {
-        vulnerabilities.push(...response.value)
-        successCount++
-      }
-    }
-
-    logger.debug(`Individual queries completed: ${successCount}/${queries.length} successful`)
-    return vulnerabilities
+    return matches
   }
 
-  /**
-   * Query vulnerabilities for multiple packages
-   * Uses batch API when possible for better performance
-   */
-  async function queryVulnerabilities(
-    packages: Bun.Security.Package[],
-  ): Promise<OSVVulnerability[]> {
-    if (packages.length === 0) {
-      return []
-    }
-
-    // Deduplicate packages by name@version
-    const uniquePackages = deduplicatePackages(packages)
-    logger.debug(`Scanning ${uniquePackages.length} unique packages (${packages.length} total)`)
-
-    // Create OSV queries
-    const queries = uniquePackages.map((pkg) => ({
-      package: {
-        name: pkg.name,
-        ecosystem: OSV_API.DEFAULT_ECOSYSTEM,
-      },
-      version: pkg.version,
-    }))
-
-    if (useBatch && queries.length > 1) {
-      return await queryWithBatch(queries)
-    } else {
-      return await queryIndividually(queries)
-    }
-  }
-
-  return {
-    queryVulnerabilities,
-  }
+  return { queryMatches }
 }

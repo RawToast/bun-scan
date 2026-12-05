@@ -65,6 +65,7 @@
       "name": "@repo/source-osv",
       "version": "0.0.0",
       "dependencies": {
+        "@pandatix/js-cvss": "0.4.4",
         "@repo/core": "workspace:*",
         "zod": "4.6.7",
       },
@@ -151,6 +152,8 @@
     "@oxlint/binding-win32-ia32-msvc": ["@oxlint/binding-win32-ia32-msvc@1.96.0", "", { "os": "win32", "cpu": "ia32" }, "sha512-Sl6tX5MdGZ886jSHmeg71ijhtsELauPl4ii4pfAtrQV3W7uj+v5QF1eAZB74KySWt6sdZuNDyjfhaKGaCf6NWA=="],
 
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.96.0", "", { "os": "win32", "cpu": "x64" }, "sha512-gLx6y/CsxfNZdfBfSLbVHB75AHDfV2/XdilDqPgh7oNRL6y72s75TCbMt500km+Mk5izFYNYXX8+LYR6U4n/zA=="],
+
+    "@pandatix/js-cvss": ["@pandatix/js-cvss@0.4.4", "", {}, "sha512-hhBbQ7IKfoRoV3QKTP9hLKJT166/e0FkeiVSLZZIEVsO7DjxVmIWhJlPvbp+RXaM4w215xghtnXQv13Ebdlj/w=="],
 
     "@repo/core": ["@repo/core@workspace:packages/core"],
 
