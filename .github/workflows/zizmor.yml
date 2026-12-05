@@ -25,6 +25,6 @@ jobs:
         uses: zizmorcore/zizmor-action@bd12b495c90993a4301c73398142281a61499af3 # v0.9.0
         with:
           inputs: .github/
-          version: "1.33.1"
+          version: "1.33.0"
           advanced-security: false
           annotations: true
