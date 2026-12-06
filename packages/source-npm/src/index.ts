@@ -132,11 +132,25 @@ export function createNpmSource(
 
       logger.debug(`[npm] Starting scan for ${packages.length} packages`)
 
-      const advisories = await client.queryVulnerabilities(packages)
-      const bunAdvisories = processor.processAdvisories(advisories, packages)
+      try {
+        const advisories = await client.queryVulnerabilities(packages)
+        const bunAdvisories = processor.processAdvisories(advisories, packages)
 
-      logger.debug(`[npm] Scan complete: ${bunAdvisories.length} advisories found`)
-      return bunAdvisories
+        logger.debug(`[npm] Scan complete: ${bunAdvisories.length} advisories found`)
+        return bunAdvisories
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logger.error(`[npm] Scan failed: ${message}`, {
+          error: message,
+          packageCount: packages.length,
+        })
+
+        if (failOnScannerError) {
+          throw error
+        }
+
+        return []
+      }
     },
   }
 }
