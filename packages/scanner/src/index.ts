@@ -17,8 +17,6 @@ export type {
 
 export {
   loadConfig,
-  ConfigSchema,
-  IgnoreConfigSchema,
   compileIgnoreConfig,
   shouldIgnoreVulnerability,
   logger,

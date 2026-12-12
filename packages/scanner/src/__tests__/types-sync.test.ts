@@ -1,5 +1,20 @@
 import { describe, expect, test } from "bun:test"
 import * as scannerExports from "../index.js"
+import type * as PublishedTypes from "../../types/index.js"
+
+// Compile-time checks verifying src/index.ts stays assignable to hand-written types/index.d.ts
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+type Assert<T extends true> = T
+
+type _CheckConfig = Assert<Equal<scannerExports.Config, PublishedTypes.Config>>
+type _CheckIgnoreConfig = Assert<Equal<scannerExports.IgnoreConfig, PublishedTypes.IgnoreConfig>>
+type _CheckIgnorePackageRule = Assert<
+  Equal<scannerExports.IgnorePackageRule, PublishedTypes.IgnorePackageRule>
+>
+type _CheckOsvConfig = Assert<Equal<scannerExports.OsvConfig, PublishedTypes.OsvConfig>>
+type _CheckNpmConfig = Assert<Equal<scannerExports.NpmConfig, PublishedTypes.NpmConfig>>
+const _scannerSync: typeof PublishedTypes.scanner = scannerExports.scanner
 
 /**
  * This test ensures the hand-written types/index.d.ts stays in sync
@@ -22,10 +37,6 @@ describe("Types Sync", () => {
     "shouldIgnoreVulnerability",
     "createLogger",
     "withRetry",
-
-    // Schemas
-    "ConfigSchema",
-    "IgnoreConfigSchema",
 
     // Source factories
     "createOSVSource",
@@ -56,6 +67,7 @@ describe("Types Sync", () => {
   })
 
   test("scanner has correct interface", () => {
+    expect(_scannerSync).toBe(scannerExports.scanner)
     expect(scannerExports.scanner).toBeDefined()
     expect(scannerExports.scanner.version).toBe("1")
     expect(typeof scannerExports.scanner.scan).toBe("function")

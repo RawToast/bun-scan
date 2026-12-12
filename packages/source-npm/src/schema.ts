@@ -3,90 +3,102 @@
  * Fixed for actual npm bulk API response format
  */
 
-import { z } from "zod"
+import type { Infer } from "@repo/validate"
+import {
+  array,
+  boolean,
+  enumeration,
+  nullable,
+  number,
+  object,
+  optional,
+  record,
+  string,
+  union,
+} from "@repo/validate"
 
 /**
  * npm Audit Bulk Request Schema
  * Format: { "package-name": ["version1", "version2"], ... }
  */
-export const NpmAuditRequestSchema = z.record(z.string(), z.array(z.string()))
+export const NpmAuditRequestSchema = record(array(string()))
 
 /**
  * npm Advisory Schema
  * Represents a single security advisory from npm registry
  */
-export const NpmAdvisorySchema = z.object({
+export const NpmAdvisorySchema = object({
   /** Advisory ID (e.g., "GHSA-xxxx-xxxx-xxxx" or numeric ID) */
-  id: z.union([z.string(), z.number()]),
+  id: union([string(), number()]),
 
   /** Advisory title/name */
-  title: z.string(),
+  title: string(),
 
   /** Package name */
-  name: z.string().optional(),
+  name: optional(string()),
 
   /** Module name (deprecated, use name) */
-  module_name: z.string().optional(),
+  module_name: optional(string()),
 
   /** Severity level */
-  severity: z.enum(["critical", "high", "moderate", "low", "info"]),
+  severity: enumeration(["critical", "high", "moderate", "low", "info"]),
 
   /** Vulnerable version ranges */
-  vulnerable_versions: z.string(),
+  vulnerable_versions: string(),
 
   /** Patched versions */
-  patched_versions: z.string().optional(),
+  patched_versions: optional(string()),
 
   /** Advisory URL */
-  url: z.string(),
+  url: string(),
 
   /** Detailed overview */
-  overview: z.string().optional(),
+  overview: optional(string()),
 
   /** Recommendation */
-  recommendation: z.string().optional(),
+  recommendation: optional(string()),
 
   /** References */
-  references: z.string().optional(),
+  references: optional(string()),
 
   /** Access (e.g., "public", "private") */
-  access: z.string().optional(),
+  access: optional(string()),
 
   /** CWE(s) */
-  cwe: z.union([z.string(), z.array(z.string())]).optional(),
+  cwe: optional(union([string(), array(string())])),
 
   /** CVE(s) */
-  cves: z.array(z.string()).optional(),
+  cves: optional(array(string())),
 
   /** CVSS score - vectorString can be null */
-  cvss: z
-    .object({
-      score: z.number(),
-      vectorString: z.string().nullable().optional(),
-    })
-    .optional(),
+  cvss: optional(
+    object({
+      score: number(),
+      vectorString: optional(nullable(string())),
+    }),
+  ),
 
   /** Affected package versions */
-  findings: z
-    .array(
-      z.object({
-        version: z.string(),
-        paths: z.array(z.string()),
+  findings: optional(
+    array(
+      object({
+        version: string(),
+        paths: array(string()),
       }),
-    )
-    .optional(),
+    ),
+  ),
 
   /** Creation time */
-  created: z.string().optional(),
+  created: optional(string()),
 
   /** Update time */
-  updated: z.string().optional(),
+  updated: optional(string()),
 
   /** Deleted flag */
-  deleted: z.boolean().optional(),
+  deleted: optional(boolean()),
 
   /** GitHub Advisory ID */
-  github_advisory_id: z.string().optional(),
+  github_advisory_id: optional(string()),
 })
 
 /**
@@ -94,9 +106,9 @@ export const NpmAdvisorySchema = z.object({
  * FIX: The response is a record of package name -> advisory array
  * NOT advisory ID -> advisory object as incorrectly assumed before
  */
-export const NpmAuditResponseSchema = z.record(z.string(), z.array(NpmAdvisorySchema))
+export const NpmAuditResponseSchema = record(array(NpmAdvisorySchema))
 
 // Exported types
-export type NpmAuditRequest = z.infer<typeof NpmAuditRequestSchema>
-export type NpmAdvisory = z.infer<typeof NpmAdvisorySchema>
-export type NpmAuditResponse = z.infer<typeof NpmAuditResponseSchema>
+export type NpmAuditRequest = Infer<typeof NpmAuditRequestSchema>
+export type NpmAdvisory = Infer<typeof NpmAdvisorySchema>
+export type NpmAuditResponse = Infer<typeof NpmAuditResponseSchema>

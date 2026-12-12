@@ -43,19 +43,17 @@
     }
   },
   "scripts": {
-    "build": "bun build src/index.ts --outdir dist --target bun --external zod && bun build src/cli.ts --outdir dist --target bun --external zod && cp types/index.d.ts dist/",
+    "build": "bun build src/index.ts --outdir dist --target bun && bun build src/cli.ts --outdir dist --target bun && cp types/index.d.ts dist/",
     "prepublishOnly": "bun run build",
     "compile": "tsrs --noEmit",
     "test": "bun test",
     "lint": "oxlint check"
   },
-  "dependencies": {
-    "zod": "4.6.7"
-  },
   "devDependencies": {
     "@repo/core": "workspace:*",
     "@repo/source-npm": "workspace:*",
     "@repo/source-osv": "workspace:*",
+    "@repo/validate": "workspace:*",
     "@types/bun": "1.4.5",
     "bun-types": "1.4.5",
     "tsrs": "7.1.0-rc.4"

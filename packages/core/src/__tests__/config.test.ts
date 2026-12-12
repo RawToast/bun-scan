@@ -5,6 +5,7 @@ import {
   loadConfig,
   shouldIgnoreVulnerability,
 } from "../config.js"
+import { logger } from "../logger.js"
 
 const ENV_VAR = "BUN_SCAN_FAIL_ON_SCANNER_ERROR"
 
@@ -188,6 +189,57 @@ describe("Config", () => {
       Bun.env[ENV_VAR] = "true"
       const config = await loadConfig()
       expect(config.failOnScannerError).toBe(true)
+    })
+  })
+
+  describe("config schema validation", () => {
+    test("warns and falls back to defaults on invalid logLevel", async () => {
+      const originalLogLevel = Bun.env["BUN_SCAN_LOG_LEVEL"]
+      delete Bun.env["BUN_SCAN_LOG_LEVEL"]
+      const warnSpy = spyOn(logger, "warn").mockImplementation(() => {})
+      try {
+        await writeConfigFile({ logLevel: "verbose", failOnScannerError: true })
+        const config = await loadConfig()
+        expect(config.logLevel).toBe("info")
+        expect(config.failOnScannerError).toBe(false)
+        expect(warnSpy).toHaveBeenCalledWith(
+          "Invalid config in .bun-scan.json",
+          expect.objectContaining({
+            errors: [expect.stringContaining("logLevel:")],
+          }),
+        )
+      } finally {
+        warnSpy.mockRestore()
+        if (originalLogLevel === undefined) {
+          delete Bun.env["BUN_SCAN_LOG_LEVEL"]
+        } else {
+          Bun.env["BUN_SCAN_LOG_LEVEL"] = originalLogLevel
+        }
+      }
+    })
+
+    test("warns and falls back to defaults on malformed packages rules", async () => {
+      const warnSpy = spyOn(logger, "warn").mockImplementation(() => {})
+      try {
+        await writeConfigFile({ packages: { lodash: { vulnerabilities: "not-an-array" } } })
+        const config = await loadConfig()
+        expect(config.packages).toBeUndefined()
+        expect(warnSpy).toHaveBeenCalledWith(
+          "Invalid config in .bun-scan.json",
+          expect.objectContaining({
+            errors: [expect.stringContaining("packages.lodash.vulnerabilities:")],
+          }),
+        )
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("ignores __proto__ entry in packages without discarding config", async () => {
+      await Bun.write(".bun-scan.json", '{"packages":{"__proto__":42},"failOnScannerError":true}')
+      const config = await loadConfig()
+      expect(config.failOnScannerError).toBe(true)
+      expect(config.packages).toEqual({})
     })
   })
 })

@@ -44,7 +44,7 @@ import { OSVResponseSchema } from "./schema.js"
 import { logger } from "./logger.js"
 
 // External deps first, then internal
-import { z } from "zod"
+import { object, string } from "@repo/validate"
 import { logger } from "./logger.js"
 ```
 
@@ -74,9 +74,9 @@ export function mapSeverity(vuln: OSVVulnerability): "fatal" | "warn" {}
 // 'as const' for literal inference, 'satisfies' for type checking + literal preservation
 export const FATAL_SEVERITIES = ["CRITICAL", "HIGH"] as const satisfies readonly FatalSeverity[]
 
-// Zod for runtime validation
-export const QuerySchema = z.object({...})
-export type Query = z.infer<typeof QuerySchema>
+// @repo/validate for runtime validation
+export const QuerySchema = object({...})
+export type Query = Infer<typeof QuerySchema>
 ```
 
 ### Error Handling
@@ -168,7 +168,7 @@ Runs sequentially: `bun format` -> `bun lint:check` -> `bun compile`
 
 ## Key Dependencies
 
-- **zod**: Runtime schema validation
+- **@repo/validate**: Internal zero-dependency runtime schema validation
 - **oxfmt/oxlint**: Formatting and linting (no semicolons)
 - **typescript**: TypeScript compilation (native preview)
 
