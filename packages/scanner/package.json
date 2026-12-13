@@ -58,7 +58,7 @@
     "@repo/source-osv": "workspace:*",
     "@types/bun": "1.4.5",
     "bun-types": "1.4.5",
-    "tsrs": "7.1.0-beta.tsrs9"
+    "tsrs": "7.1.0-rc.4"
   },
   "engines": {
     "bun": ">=1.0.0"
