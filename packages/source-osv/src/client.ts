@@ -100,6 +100,35 @@ export function createOSVClient(options: CreateOSVClientOptions = {}): OSVClient
     return vulnerabilities
   }
 
+  /** Record a page against its original packages and queue only unfinished queries. */
+  function collectBatchPage(
+    pending: PendingQuery[],
+    results: OSVBatchResponse["results"],
+    idsByPackage: Map<Bun.Security.Package, Set<string>>,
+  ): PendingQuery[] {
+    const next: PendingQuery[] = []
+    for (const [index, entry] of pending.entries()) {
+      // executeBatchQuery guarantees exactly one result per pending query.
+      const result = results[index]!
+      const ids = idsByPackage.get(entry.package) ?? new Set<string>()
+      for (const vuln of result.vulns ?? []) ids.add(vuln.id)
+      idsByPackage.set(entry.package, ids)
+
+      const token = result.next_page_token
+      if (!token) continue
+      if (entry.seenTokens.has(token)) {
+        handleFailure(
+          `OSV pagination failed for ${entry.package.name}`,
+          new Error("OSV repeated a pagination token"),
+        )
+        continue
+      }
+      entry.seenTokens.add(token)
+      next.push({ ...entry, query: { ...entry.query, page_token: token } })
+    }
+    return next
+  }
+
   async function queryWithBatch(packages: Bun.Security.Package[]): Promise<OSVMatch[]> {
     const idsByPackage = new Map<Bun.Security.Package, Set<string>>()
     for (let i = 0; i < packages.length; i += OSV_API.MAX_BATCH_SIZE) {
@@ -117,28 +146,7 @@ export function createOSVClient(options: CreateOSVClientOptions = {}): OSVClient
           handleFailure("OSV batch query failed", error)
           break
         }
-
-        const next: PendingQuery[] = []
-        for (const [index, entry] of pending.entries()) {
-          // The boundary check above guarantees one result for every pending query.
-          const result = results[index]!
-          const ids = idsByPackage.get(entry.package) ?? new Set<string>()
-          for (const vuln of result.vulns ?? []) ids.add(vuln.id)
-          idsByPackage.set(entry.package, ids)
-
-          const token = result.next_page_token
-          if (!token) continue
-          if (entry.seenTokens.has(token)) {
-            handleFailure(
-              `OSV pagination failed for ${entry.package.name}`,
-              new Error("OSV repeated a pagination token"),
-            )
-            continue
-          }
-          entry.seenTokens.add(token)
-          next.push({ ...entry, query: { ...entry.query, page_token: token } })
-        }
-        pending = next
+        pending = collectBatchPage(pending, results, idsByPackage)
       }
     }
 

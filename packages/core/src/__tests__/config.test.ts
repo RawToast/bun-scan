@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
-import { loadConfig } from "../config.js"
+import {
+  CONFIG_DEFAULTS,
+  compileIgnoreConfig,
+  loadConfig,
+  shouldIgnoreVulnerability,
+} from "../config.js"
 
 const ENV_VAR = "BUN_SCAN_FAIL_ON_SCANNER_ERROR"
 
@@ -28,27 +33,63 @@ async function cleanupConfigFiles(): Promise<void> {
 }
 
 describe("Config", () => {
-  let originalEnvValue: string | undefined
+  const envKeys = [
+    ENV_VAR,
+    "BUN_SCAN_LOG_LEVEL",
+    "OSV_API_BASE_URL",
+    "OSV_TIMEOUT_MS",
+    "OSV_DISABLE_BATCH",
+    "NPM_SCANNER_REGISTRY_URL",
+    "NPM_SCANNER_TIMEOUT_MS",
+  ]
+  const savedEnv = new Map<string, string | undefined>()
 
   beforeEach(async () => {
-    // Snapshot the original env value for test isolation
-    originalEnvValue = Bun.env[ENV_VAR]
-    delete Bun.env[ENV_VAR]
+    for (const key of envKeys) {
+      savedEnv.set(key, Bun.env[key])
+      delete Bun.env[key]
+    }
     // Ensure filesystem isolation - remove any ambient config files
     await cleanupConfigFiles()
   })
 
   afterEach(async () => {
-    // Restore the original env value instead of just deleting
-    if (originalEnvValue === undefined) {
-      delete Bun.env[ENV_VAR]
-    } else {
-      Bun.env[ENV_VAR] = originalEnvValue
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete Bun.env[key]
+      else Bun.env[key] = value
     }
     await cleanupConfigFiles()
   })
 
   describe("source configuration", () => {
+    test("merges partial source settings per field, preserving explicit false and zero", async () => {
+      Bun.env.BUN_SCAN_LOG_LEVEL = "warn"
+      Bun.env.OSV_DISABLE_BATCH = "true"
+      Bun.env.OSV_TIMEOUT_MS = "1200"
+      Bun.env.NPM_SCANNER_REGISTRY_URL = "https://registry.example.org"
+      Bun.env.NPM_SCANNER_TIMEOUT_MS = "500"
+      await writeConfigFile({
+        logLevel: "debug",
+        bunReportWarnings: false,
+        osv: { disableBatch: false },
+        npm: { timeoutMs: 0 },
+      })
+      const config = await loadConfig()
+      expect(config.logLevel).toBe("debug")
+      expect(config.bunReportWarnings).toBe(false)
+      expect(config.osv).toEqual({ ...CONFIG_DEFAULTS.osv, timeoutMs: 1200, disableBatch: false })
+      expect(config.npm).toEqual({ registryUrl: "https://registry.example.org", timeoutMs: 0 })
+    })
+
+    test("uses defaults for invalid or empty environment values", async () => {
+      Bun.env.BUN_SCAN_LOG_LEVEL = "unknown"
+      Bun.env.OSV_API_BASE_URL = ""
+      Bun.env.OSV_TIMEOUT_MS = "invalid"
+      Bun.env.OSV_DISABLE_BATCH = "invalid"
+      Bun.env.NPM_SCANNER_REGISTRY_URL = ""
+      expect(await loadConfig()).toMatchObject(CONFIG_DEFAULTS)
+    })
+
     test("defaults to osv when source not specified", async () => {
       await writeConfigFile({})
       const config = await loadConfig()
@@ -123,6 +164,14 @@ describe("Config", () => {
   })
 
   describe("failOnScannerError strict config loading", () => {
+    test("tries the next config file after a schema error only in lenient mode", async () => {
+      await writeConfigFile({ npm: { timeoutMs: "invalid" } })
+      await writeConfigFile({ source: "both" }, ".bun-scan.config.json")
+      expect((await loadConfig()).source).toBe("both")
+      Bun.env[ENV_VAR] = "true"
+      await expect(loadConfig()).rejects.toThrow("failed to load config file .bun-scan.json")
+    })
+
     test("throws on malformed config when env var is true", async () => {
       await Bun.write(".bun-scan.json", "{ invalid json")
       Bun.env[ENV_VAR] = "true"
@@ -139,6 +188,37 @@ describe("Config", () => {
       Bun.env[ENV_VAR] = "true"
       const config = await loadConfig()
       expect(config.failOnScannerError).toBe(true)
+    })
+  })
+})
+
+describe("Ignore rules", () => {
+  const rules = compileIgnoreConfig({
+    ignore: ["CVE-global"],
+    packages: {
+      active: { vulnerabilities: ["CVE-local"], until: "2999-01-01", reason: "reviewed" },
+      expired: { vulnerabilities: ["CVE-local"], until: "2000-01-01" },
+      other: { vulnerabilities: ["CVE-local"] },
+    },
+  })
+
+  test("a global alias takes precedence over a package rule", () => {
+    expect(shouldIgnoreVulnerability("CVE-local", ["CVE-global"], "active", rules)).toEqual({
+      ignored: true,
+      reason: "globally ignored (CVE-global)",
+    })
+  })
+
+  test("matches an alias only for packages with an active rule", () => {
+    const check = (name?: string) =>
+      shouldIgnoreVulnerability("GHSA-id", ["CVE-local"], name, rules)
+    expect(check("active")).toEqual({ ignored: true, reason: "package rule: reviewed" })
+    expect(check("other")).toEqual({ ignored: true, reason: "ignored for other (CVE-local)" })
+    expect(check("expired")).toEqual({ ignored: false })
+    expect(check("unknown")).toEqual({ ignored: false })
+    expect(check()).toEqual({ ignored: false })
+    expect(shouldIgnoreVulnerability("CVE-unrelated", undefined, "active", rules)).toEqual({
+      ignored: false,
     })
   })
 })

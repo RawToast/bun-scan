@@ -1,6 +1,6 @@
 import { z } from "zod"
-import { scanner } from "./index.js"
 import { logger } from "@repo/core"
+import { scanner } from "./scanner.js"
 
 /**
  * CLI interface for testing and debugging the vulnerability scanner
@@ -36,32 +36,25 @@ function exitWithError(message: string, code: number = 1): never {
   process.exit(code)
 }
 
-async function testPackages(packageSpecs: string[]) {
+function parsePackageSpec(spec: string): Bun.Security.Package {
+  const [, name, version] = spec.match(/^(.+)@(.+)$/) ?? []
+  if (!name || !version) {
+    exitWithError(`Invalid package specification: ${spec}. Use format: package@version`)
+  }
+  return {
+    name,
+    version,
+    requestedRange: version,
+    tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+  }
+}
+
+async function testPackages(packageSpecs: string[]): Promise<void> {
   if (packageSpecs.length === 0) {
     exitWithError("No packages specified for testing")
   }
 
-  const packages: Bun.Security.Package[] = []
-
-  for (const spec of packageSpecs) {
-    const match = spec.match(/^(.+)@(.+)$/)
-    if (!match) {
-      exitWithError(`Invalid package specification: ${spec}. Use format: package@version`)
-    }
-
-    const [, name, version] = match
-    if (!name || !version) {
-      exitWithError(`Invalid package specification: ${spec}`)
-    }
-
-    packages.push({
-      name,
-      version,
-      requestedRange: version,
-      tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
-    })
-  }
-
+  const packages = packageSpecs.map(parsePackageSpec)
   logger.debug(`Testing ${packages.length} packages:`)
   for (const pkg of packages) {
     logger.debug(`  - ${pkg.name}@${pkg.version}`)
@@ -141,7 +134,7 @@ async function scanPackageJson(packageJsonPath: string) {
   }
 }
 
-export async function runCli() {
+export async function runCli(): Promise<void> {
   const args = process.argv.slice(2)
 
   if (args.length === 0 || args.includes("--help") || args.includes("-h")) {

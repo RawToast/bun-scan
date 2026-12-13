@@ -1,8 +1,8 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { resetSleep, setSleep } from "@repo/core"
+import { logger, resetSleep, setSleep } from "@repo/core"
 import { OSVBatchQuerySchema, OSVQuerySchema } from "@repo/source-osv"
 import type { OSVQuery, OSVVulnerability } from "@repo/source-osv"
 import { scanner } from ".."
@@ -134,6 +134,39 @@ describe("Scanner", () => {
     test("scan accepts packages parameter", () => {
       expect(scanner.scan.length).toBe(1)
     })
+  })
+
+  test("logs warnings and only returns fatal advisories when bunReportWarnings is false", async () => {
+    await Bun.write(
+      ".bun-scan.json",
+      JSON.stringify({
+        bunReportWarnings: false,
+        osv: { apiBaseUrl: server.url.origin, disableBatch: false },
+      }),
+    )
+    fixtures.set("warning@1.0.0", {
+      id: "fixture-warning",
+      summary: "Review this package",
+      modified: "2026-01-01T00:00:00Z",
+      references: [{ type: "ADVISORY", url: "https://example.org/advisory" }],
+    })
+    const warn = spyOn(logger, "warn")
+    try {
+      const packages = ["warning", "test-package"].map((name) => ({
+        name,
+        version: "1.0.0",
+        requestedRange: "1.0.0",
+        tarball: "",
+      }))
+      const result = await scanner.scan({ packages })
+      expect(result.map((advisory) => advisory.package)).toEqual(["test-package"])
+      expect(warn).toHaveBeenCalledWith(
+        "[ADVISORY] warning: Review this package: https://example.org/advisory",
+      )
+    } finally {
+      warn.mockRestore()
+      fixtures.delete("warning@1.0.0")
+    }
   })
 
   describe("Input Validation", () => {

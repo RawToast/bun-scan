@@ -169,81 +169,29 @@ function parseEnvLogLevel(envVar: string): Config["logLevel"] | undefined {
   return undefined
 }
 
-/**
- * Build configuration from environment variables (fallback layer)
- * These are used when config file values are not set
- */
-function buildEnvConfig(): Partial<Config> {
+/** File settings override environment defaults, except for the strict-mode switch. */
+function mergeConfig(file: Config = {}): Config {
   return {
-    logLevel: parseEnvLogLevel(ENV.LOG_LEVEL),
-    failOnScannerError: parseEnvBoolean(ENV.FAIL_ON_SCANNER_ERROR),
+    source: DEFAULT_SOURCE,
+    logLevel: parseEnvLogLevel(ENV.LOG_LEVEL) ?? CONFIG_DEFAULTS.logLevel,
+    bunReportWarnings: CONFIG_DEFAULTS.bunReportWarnings,
+    ...file,
+    failOnScannerError:
+      parseEnvBoolean(ENV.FAIL_ON_SCANNER_ERROR) ??
+      file.failOnScannerError ??
+      CONFIG_DEFAULTS.failOnScannerError,
     osv: {
-      apiBaseUrl: Bun.env[ENV.API_BASE_URL] || undefined,
-      timeoutMs: parseEnvNumber(ENV.TIMEOUT_MS),
-      disableBatch: parseEnvBoolean(ENV.DISABLE_BATCH),
+      apiBaseUrl: Bun.env[ENV.API_BASE_URL] || CONFIG_DEFAULTS.osv.apiBaseUrl,
+      timeoutMs: parseEnvNumber(ENV.TIMEOUT_MS) ?? CONFIG_DEFAULTS.osv.timeoutMs,
+      disableBatch: parseEnvBoolean(ENV.DISABLE_BATCH) ?? CONFIG_DEFAULTS.osv.disableBatch,
+      ...file.osv,
     },
     npm: {
-      registryUrl: Bun.env["NPM_SCANNER_REGISTRY_URL"] || undefined,
-      timeoutMs: parseEnvNumber("NPM_SCANNER_TIMEOUT_MS"),
+      registryUrl: Bun.env["NPM_SCANNER_REGISTRY_URL"] || CONFIG_DEFAULTS.npm.registryUrl,
+      timeoutMs: parseEnvNumber("NPM_SCANNER_TIMEOUT_MS") ?? CONFIG_DEFAULTS.npm.timeoutMs,
+      ...file.npm,
     },
   }
-}
-
-/**
- * Merge configuration layers: defaults → env → config file
- * Config file wins over env, env wins over defaults.
- * EXCEPTION: failOnScannerError env var overrides config file (escape hatch pattern).
- */
-function mergeConfig(fileConfig: Config | null): Config {
-  const envConfig = buildEnvConfig()
-
-  // Start with defaults
-  const merged: Config = {
-    source: DEFAULT_SOURCE,
-    logLevel: CONFIG_DEFAULTS.logLevel,
-    bunReportWarnings: CONFIG_DEFAULTS.bunReportWarnings,
-    failOnScannerError: CONFIG_DEFAULTS.failOnScannerError,
-    osv: { ...CONFIG_DEFAULTS.osv },
-    npm: { ...CONFIG_DEFAULTS.npm },
-  }
-
-  // Layer env values (if set)
-  if (envConfig.logLevel !== undefined) merged.logLevel = envConfig.logLevel
-  if (envConfig.failOnScannerError !== undefined)
-    merged.failOnScannerError = envConfig.failOnScannerError
-  if (envConfig.osv?.apiBaseUrl !== undefined) merged.osv!.apiBaseUrl = envConfig.osv.apiBaseUrl
-  if (envConfig.osv?.timeoutMs !== undefined) merged.osv!.timeoutMs = envConfig.osv.timeoutMs
-  if (envConfig.osv?.disableBatch !== undefined)
-    merged.osv!.disableBatch = envConfig.osv.disableBatch
-  if (envConfig.npm?.registryUrl !== undefined) merged.npm!.registryUrl = envConfig.npm.registryUrl
-  if (envConfig.npm?.timeoutMs !== undefined) merged.npm!.timeoutMs = envConfig.npm.timeoutMs
-
-  // Layer config file values (if set) - these win (except failOnScannerError, see below)
-  if (fileConfig) {
-    if (fileConfig.source !== undefined) merged.source = fileConfig.source
-    if (fileConfig.ignore !== undefined) merged.ignore = fileConfig.ignore
-    if (fileConfig.packages !== undefined) merged.packages = fileConfig.packages
-    if (fileConfig.logLevel !== undefined) merged.logLevel = fileConfig.logLevel
-    if (fileConfig.bunReportWarnings !== undefined)
-      merged.bunReportWarnings = fileConfig.bunReportWarnings
-    if (fileConfig.failOnScannerError !== undefined)
-      merged.failOnScannerError = fileConfig.failOnScannerError
-    if (fileConfig.osv?.apiBaseUrl !== undefined) merged.osv!.apiBaseUrl = fileConfig.osv.apiBaseUrl
-    if (fileConfig.osv?.timeoutMs !== undefined) merged.osv!.timeoutMs = fileConfig.osv.timeoutMs
-    if (fileConfig.osv?.disableBatch !== undefined)
-      merged.osv!.disableBatch = fileConfig.osv.disableBatch
-    if (fileConfig.npm?.registryUrl !== undefined)
-      merged.npm!.registryUrl = fileConfig.npm.registryUrl
-    if (fileConfig.npm?.timeoutMs !== undefined) merged.npm!.timeoutMs = fileConfig.npm.timeoutMs
-  }
-
-  // Exception: failOnScannerError env var always overrides config file.
-  // This is a CI/bootstrap escape hatch - the env var should be authoritative.
-  if (envConfig.failOnScannerError !== undefined) {
-    merged.failOnScannerError = envConfig.failOnScannerError
-  }
-
-  return merged
 }
 
 /**
@@ -256,81 +204,61 @@ export async function loadConfig(): Promise<Config> {
   const strictBootstrap = parseEnvBoolean(ENV.FAIL_ON_SCANNER_ERROR) === true
 
   for (const filename of CONFIG_FILES) {
-    const config = await tryLoadConfigFile(filename, { fatalOnError: strictBootstrap })
+    const config = await tryLoadConfigFile(filename, strictBootstrap)
     if (config) {
       return mergeConfig(config)
     }
   }
 
   // No config file found - use defaults + env
-  return mergeConfig(null)
+  return mergeConfig()
 }
 
-/**
- * Try to load and parse a config file
- */
-async function tryLoadConfigFile(
-  filename: string,
-  options?: { fatalOnError?: boolean },
-): Promise<Config | null> {
+function isMissingFile(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  return "code" in error ? error.code === "ENOENT" : error.message.includes("No such file")
+}
+
+async function tryLoadConfigFile(filename: string, strict: boolean): Promise<Config | null> {
   try {
     const file = Bun.file(filename)
-    const exists = await file.exists()
+    if (!(await file.exists())) return null
 
-    if (!exists) {
-      return null
-    }
-
-    const content: unknown = await file.json()
-    const parsed = ConfigSchema.parse(content)
-
+    const parsed = ConfigSchema.parse(await file.json())
     logger.debug(`Loaded configuration from ${filename}`)
     logConfigStats(parsed)
-
     return parsed
   } catch (error) {
-    // Handle TOCTOU race condition - file may disappear between exists() and json()
-    // ENOENT (file not found) should be non-fatal even in strict mode
-    const isENOENT =
-      error instanceof Error &&
-      ("code" in error ? error.code === "ENOENT" : error.message.includes("No such file"))
-
-    if (options?.fatalOnError) {
-      // In strict mode, only throw for non-ENOENT errors (permissions, parse errors, etc.)
-      // ENOENT is acceptable - missing config file should not be fatal
-      if (isENOENT) {
-        return null
-      }
-
-      logger.error(`Failed to read config file ${filename}`, {
-        error: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : undefined,
-      })
-
-      const message = error instanceof Error ? error.message : String(error)
-      throw new Error(
-        `bun-scan: failed to load config file ${filename}: ${message}. ` +
-          `BUN_SCAN_FAIL_ON_SCANNER_ERROR=true makes config errors fatal.`,
-      )
-    }
-
-    if (error instanceof z.ZodError) {
-      logger.warn(`Invalid config in ${filename}`, {
-        errors: error.issues.map((e) => `${e.path.join(".")}: ${e.message}`),
-      })
-    } else if (error instanceof SyntaxError) {
-      logger.warn(`Failed to parse ${filename} as JSON`, {
-        error: error.message,
-      })
-    } else if (isENOENT) {
-      logger.debug(`Config file ${filename} not found (race condition handled)`)
-    } else {
-      logger.warn(`Failed to read config file ${filename}`, {
-        error: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : undefined,
-      })
-    }
+    handleConfigError(filename, error, strict)
     return null
+  }
+}
+
+function handleConfigError(filename: string, error: unknown, strict: boolean): void {
+  // A file can disappear between exists() and json(), even in strict mode.
+  if (isMissingFile(error)) {
+    if (!strict) logger.debug(`Config file ${filename} not found (race condition handled)`)
+    return
+  }
+
+  const message = error instanceof Error ? error.message : String(error)
+  const context = { error: message, stack: error instanceof Error ? error.stack : undefined }
+  if (strict) {
+    logger.error(`Failed to read config file ${filename}`, context)
+    throw new Error(
+      `bun-scan: failed to load config file ${filename}: ${message}. ` +
+        `BUN_SCAN_FAIL_ON_SCANNER_ERROR=true makes config errors fatal.`,
+    )
+  }
+
+  if (error instanceof z.ZodError) {
+    logger.warn(`Invalid config in ${filename}`, {
+      errors: error.issues.map((e) => `${e.path.join(".")}: ${e.message}`),
+    })
+  } else if (error instanceof SyntaxError) {
+    logger.warn(`Failed to parse ${filename} as JSON`, { error: message })
+  } else {
+    logger.warn(`Failed to read config file ${filename}`, context)
   }
 }
 
@@ -364,37 +292,22 @@ export function shouldIgnoreVulnerability(
   // Get all IDs to check (primary ID + aliases)
   const idsToCheck = [vulnId, ...(vulnAliases ?? [])]
 
-  // Check global ignores (O(1) Set lookup)
-  for (const id of idsToCheck) {
-    if (config.ignoreSet.has(id)) {
-      return { ignored: true, reason: `globally ignored (${id})` }
-    }
+  const globalId = idsToCheck.find((id) => config.ignoreSet.has(id))
+  if (globalId !== undefined) {
+    return { ignored: true, reason: `globally ignored (${globalId})` }
   }
 
-  // Check package-specific ignores
-  if (packageName) {
-    const rule = config.packages.get(packageName)
-    if (rule) {
-      // Check if the ignore has expired
-      if (rule.until) {
-        const untilDate = new Date(rule.until)
-        if (untilDate < new Date()) {
-          logger.debug(`Ignore rule for ${packageName} expired on ${rule.until}`)
-          return { ignored: false }
-        }
-      }
+  const rule = packageName ? config.packages.get(packageName) : undefined
+  if (!rule) return { ignored: false }
 
-      // Check package-specific vulnerability ignores (O(1) Set lookup)
-      for (const id of idsToCheck) {
-        if (rule.vulnerabilitiesSet.has(id)) {
-          const reason = rule.reason
-            ? `package rule: ${rule.reason}`
-            : `ignored for ${packageName} (${id})`
-          return { ignored: true, reason }
-        }
-      }
-    }
+  if (rule.until && new Date(rule.until) < new Date()) {
+    logger.debug(`Ignore rule for ${packageName} expired on ${rule.until}`)
+    return { ignored: false }
   }
 
-  return { ignored: false }
+  const id = idsToCheck.find((candidate) => rule.vulnerabilitiesSet.has(candidate))
+  if (id === undefined) return { ignored: false }
+
+  const reason = rule.reason ? `package rule: ${rule.reason}` : `ignored for ${packageName} (${id})`
+  return { ignored: true, reason }
 }

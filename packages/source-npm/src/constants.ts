@@ -57,16 +57,3 @@ export const SECURITY = {
   /** Maximum length for vulnerability descriptions */
   MAX_DESCRIPTION_LENGTH: 200,
 } as const
-
-/**
- * Environment variable configuration
- */
-export const ENV = {
-  /** Custom registry URL override */
-  REGISTRY_URL: "NPM_SCANNER_REGISTRY_URL",
-
-  /** Custom timeout override */
-  TIMEOUT_MS: "NPM_SCANNER_TIMEOUT_MS",
-} as const
-
-export { getConfig } from "@repo/core"
