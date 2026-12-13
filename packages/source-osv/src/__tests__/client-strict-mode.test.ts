@@ -16,7 +16,7 @@ describe("OSVClient strict mode behavior", () => {
     originalLogLevel = Bun.env.BUN_SCAN_LOG_LEVEL
     Bun.env.BUN_SCAN_LOG_LEVEL = "error"
     // Stub sleep to avoid slow tests due to retries
-    setSleep(async () => {})
+    setSleep(() => Promise.resolve())
   })
 
   afterEach(() => {
@@ -28,14 +28,14 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on batch query failure when failOnScannerError is true", async () => {
+  test("rethrows on batch query failure when failOnScannerError is true", () => {
     const client = createOSVClient({
       failOnScannerError: true,
     })
 
     // Mock fetch to throw for batch queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (urlStr.includes("querybatch")) {
         throw new Error("Network error during batch query")
@@ -66,7 +66,7 @@ describe("OSVClient strict mode behavior", () => {
 
     // Mock fetch to throw for batch queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (urlStr.includes("querybatch")) {
         throw new Error("Network error during batch query")
@@ -87,7 +87,7 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on individual query failure when failOnScannerError is true (disableBatch: true)", async () => {
+  test("rethrows on individual query failure when failOnScannerError is true (disableBatch: true)", () => {
     // Create client with batch disabled so it uses individual queries (querySinglePackage path)
     const client = createOSVClient({
       failOnScannerError: true,
@@ -97,7 +97,7 @@ describe("OSVClient strict mode behavior", () => {
     // Mock fetch to throw for individual queries
     const originalFetch = globalThis.fetch
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
@@ -129,7 +129,7 @@ describe("OSVClient strict mode behavior", () => {
     const originalFetch = globalThis.fetch
     let queryCallCount = 0
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
@@ -160,7 +160,7 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on vulnerability detail fetch failure when failOnScannerError is true", async () => {
+  test("rethrows on vulnerability detail fetch failure when failOnScannerError is true", () => {
     const client = createOSVClient({
       failOnScannerError: true,
     })
@@ -169,7 +169,7 @@ describe("OSVClient strict mode behavior", () => {
     // but fail when trying to fetch the individual vulnerability
     const originalFetch = globalThis.fetch
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
 
       // Batch query succeeds and returns a vuln ID
@@ -211,7 +211,7 @@ describe("OSVClient strict mode behavior", () => {
     // but fail when trying to fetch the individual vulnerability
     const originalFetch = globalThis.fetch
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
 
       // Batch query succeeds and returns a vuln ID

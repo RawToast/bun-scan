@@ -28,9 +28,8 @@ describe("NpmSource scan error handling", () => {
 
   test("returns empty array when queryVulnerabilities throws", async () => {
     const clientSpy = spyOn(clientModule, "createNpmAuditClient").mockReturnValue({
-      queryVulnerabilities: async () => {
-        throw new Error("npm registry returned 503: Service Unavailable")
-      },
+      queryVulnerabilities: () =>
+        Promise.reject(new Error("npm registry returned 503: Service Unavailable")),
     })
     const errorSpy = spyOn(logger, "error").mockImplementation(() => {})
 
@@ -57,9 +56,7 @@ describe("NpmSource scan error handling", () => {
 
   test("returns empty array when queryVulnerabilities throws a non-Error", async () => {
     const clientSpy = spyOn(clientModule, "createNpmAuditClient").mockReturnValue({
-      queryVulnerabilities: async () => {
-        throw "audit endpoint unavailable"
-      },
+      queryVulnerabilities: () => Promise.reject("audit endpoint unavailable"),
     })
     const errorSpy = spyOn(logger, "error").mockImplementation(() => {})
 
@@ -87,11 +84,10 @@ describe("NpmSource scan error handling", () => {
     }
   })
 
-  test("rethrows when failOnScannerError is true", async () => {
+  test("rethrows when failOnScannerError is true", () => {
     const clientSpy = spyOn(clientModule, "createNpmAuditClient").mockReturnValue({
-      queryVulnerabilities: async () => {
-        throw new Error("npm registry returned 503: Service Unavailable")
-      },
+      queryVulnerabilities: () =>
+        Promise.reject(new Error("npm registry returned 503: Service Unavailable")),
     })
     const errorSpy = spyOn(logger, "error").mockImplementation(() => {})
 

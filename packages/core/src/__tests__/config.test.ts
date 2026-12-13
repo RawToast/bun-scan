@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { rm } from "node:fs/promises"
 import {
   CONFIG_DEFAULTS,
   compileIgnoreConfig,
@@ -24,13 +25,7 @@ async function writeConfigFile(
  */
 async function cleanupConfigFiles(): Promise<void> {
   const files = [".bun-scan.json", ".bun-scan.config.json", ".bun-scan-toctou-test.json"]
-  for (const file of files) {
-    const f = Bun.file(file)
-    if (await f.exists()) {
-      const { unlink } = await import("node:fs/promises")
-      await unlink(file)
-    }
-  }
+  await Promise.all(files.map((file) => rm(file, { force: true })))
 }
 
 describe("Config", () => {
@@ -97,12 +92,10 @@ describe("Config", () => {
       expect(config.source).toBe("osv")
     })
 
-    test("accepts valid source values", async () => {
-      for (const source of ["osv", "npm", "both"] as const) {
-        await writeConfigFile({ source })
-        const config = await loadConfig()
-        expect(config.source).toBe(source)
-      }
+    test.each(["osv", "npm", "both"] as const)("accepts valid source value %s", async (source) => {
+      await writeConfigFile({ source })
+      const config = await loadConfig()
+      expect(config.source).toBe(source)
     })
 
     test("falls back to default on invalid source while keeping ignore rules", async () => {
@@ -308,17 +301,17 @@ describe("TOCTOU race condition handling in strict mode", () => {
 
     // Create a mock file object that simulates TOCTOU race
     const mockFile = {
-      exists: async () => {
+      exists: () => {
         existsCalled = true
         callOrder.push("exists")
-        return true // File "exists" at this point
+        return Promise.resolve(true) // File "exists" at this point
       },
-      json: async () => {
+      json: () => {
         jsonCalled = true
         callOrder.push("json")
         // File "disappeared" by the time we try to read it - simulate ENOENT
         const error = Object.assign(new Error("No such file or directory"), { code: "ENOENT" })
-        throw error
+        return Promise.reject(error)
       },
     }
 
@@ -371,13 +364,11 @@ describe("TOCTOU race condition handling in strict mode", () => {
     Bun.file = (filename: string) => {
       if (filename === ".bun-scan.json" || filename === ".bun-scan.config.json") {
         return {
-          exists: async () => {
+          exists: () => {
             existsCalled = true
-            return false // File doesn't exist - early return path
+            return Promise.resolve(false) // File doesn't exist - early return path
           },
-          json: async () => {
-            throw new Error("Should not be called")
-          },
+          json: () => Promise.reject(new Error("Should not be called")),
         }
       }
       return originalBunFileFn(filename)
@@ -400,16 +391,16 @@ describe("TOCTOU race condition handling in strict mode", () => {
     expect(config.failOnScannerError).toBe(true)
   })
 
-  test("logs and throws on non-ENOENT read failures in strict mode", async () => {
+  test("logs and throws on non-ENOENT read failures in strict mode", () => {
     Bun.env[ENV_VAR] = "true"
 
     const consoleErrorSpy = spyOn(console, "error").mockImplementation(() => {})
 
     const mockFile = {
-      exists: async () => true,
-      json: async () => {
+      exists: () => Promise.resolve(true),
+      json: () => {
         const error = Object.assign(new Error("Permission denied"), { code: "EACCES" })
-        throw error
+        return Promise.reject(error)
       },
     }
 

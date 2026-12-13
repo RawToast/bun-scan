@@ -21,11 +21,11 @@ const detail = (id: string): OSVVulnerability => ({
 
 async function withServer(
   fetch: (request: Request) => Response | Promise<Response>,
-  run: (apiBaseUrl: string) => Promise<void>,
+  run: (apiBaseUrl: string) => void | Promise<void>,
 ): Promise<void> {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch })
   try {
-    await run(server.url.href.replace(/\/$/, ""))
+    await Promise.resolve(run(server.url.href.replace(/\/$/, "")))
   } finally {
     await server.stop(true)
   }
@@ -44,7 +44,7 @@ describe("OSV query regressions", () => {
       ],
     }
     await withServer(
-      async (request) => {
+      (request) => {
         if (new URL(request.url).pathname === "/querybatch") {
           return Response.json({ results: [{ vulns: [ref("matched")] }, {}, {}] })
         }
@@ -149,7 +149,7 @@ describe("OSV query regressions", () => {
     async (strict) => {
       let batchCount = 0
       await withServer(
-        async (request) => {
+        (request) => {
           if (new URL(request.url).pathname === "/querybatch") {
             batchCount++
             if (batchCount > 1) return new Response("bad page", { status: 400 })
@@ -182,7 +182,7 @@ describe("OSV query regressions", () => {
   test("rejects a truncated batch response in strict mode", async () => {
     await withServer(
       () => Response.json({ results: [{}] }),
-      async (apiBaseUrl) => {
+      (apiBaseUrl) => {
         expect(
           createOSVSource({ osv: { apiBaseUrl }, failOnScannerError: true }).scan([
             pkg("a"),
@@ -196,7 +196,7 @@ describe("OSV query regressions", () => {
   test("rejects a repeated batch token instead of looping indefinitely", async () => {
     let requests = 0
     await withServer(
-      async () => {
+      () => {
         requests++
         if (requests > 2) return new Response("loop escaped test bound", { status: 400 })
         return Response.json({
@@ -204,7 +204,7 @@ describe("OSV query regressions", () => {
             requests === 1 ? [{ next_page_token: "same" }, {}] : [{ next_page_token: "same" }],
         })
       },
-      async (apiBaseUrl) => {
+      (apiBaseUrl) => {
         expect(
           createOSVSource({ osv: { apiBaseUrl }, failOnScannerError: true }).scan([
             pkg("a"),
@@ -247,7 +247,7 @@ describe("OSV query regressions", () => {
           osv: { apiBaseUrl },
           failOnScannerError: true,
         }).scan(packages)
-        expect(sizes).toEqual([1000, 1])
+        expect(sizes.toSorted((a, b) => b - a)).toEqual([1000, 1])
         expect(result.map((a) => a.package)).toEqual(["pkg-1000"])
       },
     )
@@ -257,7 +257,7 @@ describe("OSV query regressions", () => {
     "preserves successful detail lookups with strict mode %s",
     async (strict) => {
       await withServer(
-        async (request) => {
+        (request) => {
           const path = new URL(request.url).pathname
           if (path === "/querybatch")
             return Response.json({
@@ -308,7 +308,7 @@ describe("OSV query regressions", () => {
     async (strict) => {
       let detailRequests = 0
       await withServer(
-        async (request) => {
+        (request) => {
           if (new URL(request.url).pathname === "/querybatch")
             return Response.json({ results: [{ vulns: [ref("recovered")] }, {}] })
           detailRequests++

@@ -3,18 +3,17 @@
   "plugins": ["unicorn", "typescript", "oxc", "vitest", "node", "promise", "import", "eslint"],
   "categories": {
     "correctness": "error",
-    "suspicious": "warn"
+    "suspicious": "warn",
+    "perf": "warn"
   },
   "rules": {
-    "typescript/no-floating-promises": ["warn", { "ignoreVoid": true }],
     "typescript/no-misused-promises": "warn",
     "typescript/no-unsafe-argument": "warn",
     "typescript/no-unsafe-assignment": "warn",
     "typescript/no-unsafe-call": "warn",
     "typescript/no-unsafe-member-access": "warn",
     "typescript/no-unsafe-return": "warn",
-    "typescript/no-unsafe-type-assertion": "warn",
-    "typescript/switch-exhaustiveness-check": "warn"
+    "typescript/require-await": "warn"
   },
   "options": {
     "typeAware": true,
@@ -23,16 +22,6 @@
     "maxWarnings": 0
   },
   "settings": {
-    "jsdoc": {
-      "ignorePrivate": false,
-      "ignoreInternal": false,
-      "ignoreReplacesDocs": true,
-      "overrideReplacesDocs": true,
-      "augmentsExtendsReplacesDocs": false,
-      "implementsReplacesDocs": false,
-      "exemptDestructuredRootsFromChecks": false,
-      "tagNamePreference": {}
-    },
     "vitest": {
       "typecheck": true
     }

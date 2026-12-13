@@ -216,6 +216,7 @@ export async function loadConfig(): Promise<Config> {
   const strictBootstrap = parseEnvBoolean(ENV.FAIL_ON_SCANNER_ERROR) === true
 
   for (const filename of CONFIG_FILES) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- config files are checked sequentially in priority order with short-circuiting
     const config = await tryLoadConfigFile(filename, strictBootstrap)
     if (config) {
       return mergeConfig(config)

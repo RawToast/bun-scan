@@ -14,13 +14,7 @@ const ENV_VAR = "BUN_SCAN_FAIL_ON_SCANNER_ERROR"
  */
 async function cleanupConfigFiles(): Promise<void> {
   const files = [".bun-scan.json", ".bun-scan.config.json"]
-  for (const file of files) {
-    const f = Bun.file(file)
-    if (await f.exists()) {
-      const { unlink } = await import("node:fs/promises")
-      await unlink(file).catch(() => {})
-    }
-  }
+  await Promise.all(files.map((file) => rm(file, { force: true })))
 }
 
 describe("Scanner", () => {
@@ -336,7 +330,7 @@ describe("Scanner", () => {
       expect(result).toEqual([])
     })
 
-    test("does not throw on query errors in lenient mode", async () => {
+    test("does not throw on query errors in lenient mode", () => {
       const packages: Bun.Security.Package[] = [
         {
           name: "any-package",

@@ -14,8 +14,9 @@ describe("Retry Logic", () => {
   beforeEach(() => {
     recordedDelays = []
     // Use instant sleep that records delays for verification
-    setSleep(async (ms: number) => {
+    setSleep((ms: number) => {
       recordedDelays.push(ms)
+      return Promise.resolve()
     })
   })
 
@@ -27,9 +28,9 @@ describe("Retry Logic", () => {
     test("succeeds on first attempt", async () => {
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<string> => {
         attempts++
-        return "success"
+        return Promise.resolve("success")
       }
 
       const result = await withRetry(operation, "test operation")
@@ -41,12 +42,12 @@ describe("Retry Logic", () => {
     test("succeeds on second attempt after one failure", async () => {
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<string> => {
         attempts++
         if (attempts === 1) {
-          throw new Error("First attempt failed")
+          return Promise.reject(new Error("First attempt failed"))
         }
-        return "success"
+        return Promise.resolve("success")
       }
 
       const config: RetryConfig = {
@@ -60,12 +61,12 @@ describe("Retry Logic", () => {
       expect(attempts).toBe(2)
     })
 
-    test("fails after max attempts exhausted", async () => {
+    test("fails after max attempts exhausted", () => {
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<string> => {
         attempts++
-        throw new Error("Always fails")
+        return Promise.reject(new Error("Always fails"))
       }
 
       const config: RetryConfig = {
@@ -81,12 +82,12 @@ describe("Retry Logic", () => {
     test("returns correct result after retries", async () => {
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<{ data: string; attempts: number }> => {
         attempts++
         if (attempts < 3) {
-          throw new Error("Not ready yet")
+          return Promise.reject(new Error("Not ready yet"))
         }
-        return { data: "final result", attempts }
+        return Promise.resolve({ data: "final result", attempts })
       }
 
       const config: RetryConfig = {
@@ -105,12 +106,12 @@ describe("Retry Logic", () => {
     test("applies exponential backoff between retries", async () => {
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<string> => {
         attempts++
         if (attempts < 3) {
-          throw new Error("Retry needed")
+          return Promise.reject(new Error("Retry needed"))
         }
-        return "success"
+        return Promise.resolve("success")
       }
 
       const baseDelay = 100
@@ -138,12 +139,12 @@ describe("Retry Logic", () => {
 
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<string> => {
         attempts++
         if (attempts < 4) {
-          throw new Error("Retry")
+          return Promise.reject(new Error("Retry"))
         }
-        return "success"
+        return Promise.resolve("success")
       }
 
       await withRetry(operation, "test operation", config)
@@ -171,12 +172,12 @@ describe("Retry Logic", () => {
   })
 
   describe("shouldRetry Callback", () => {
-    test("stops retrying when shouldRetry returns false", async () => {
+    test("stops retrying when shouldRetry returns false", () => {
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<string> => {
         attempts++
-        throw new Error("HTTP 400: Bad Request")
+        return Promise.reject(new Error("HTTP 400: Bad Request"))
       }
 
       const config: RetryConfig = {
@@ -196,12 +197,12 @@ describe("Retry Logic", () => {
     test("retries when shouldRetry returns true", async () => {
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<string> => {
         attempts++
         if (attempts < 3) {
-          throw new Error("HTTP 500: Internal Server Error")
+          return Promise.reject(new Error("HTTP 500: Internal Server Error"))
         }
-        return "success"
+        return Promise.resolve("success")
       }
 
       const config: RetryConfig = {
@@ -221,12 +222,12 @@ describe("Retry Logic", () => {
     test("uses default shouldRetry when not provided", async () => {
       let attempts = 0
 
-      const operation = async () => {
+      const operation = (): Promise<string> => {
         attempts++
         if (attempts < 2) {
-          throw new Error("Network error")
+          return Promise.reject(new Error("Network error"))
         }
-        return "success"
+        return Promise.resolve("success")
       }
 
       const config: RetryConfig = {

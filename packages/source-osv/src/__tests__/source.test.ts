@@ -16,7 +16,7 @@ describe("OSVSource", () => {
   beforeEach(() => {
     originalLogLevel = Bun.env.BUN_SCAN_LOG_LEVEL
     Bun.env.BUN_SCAN_LOG_LEVEL = "error"
-    setSleep(async () => {})
+    setSleep(() => Promise.resolve())
   })
 
   afterEach(() => {
@@ -45,7 +45,7 @@ describe("OSVSource discriminator regression tests", () => {
   beforeEach(() => {
     originalLogLevel = Bun.env.BUN_SCAN_LOG_LEVEL
     Bun.env.BUN_SCAN_LOG_LEVEL = "error"
-    setSleep(async () => {})
+    setSleep(() => Promise.resolve())
   })
 
   afterEach(() => {
@@ -57,12 +57,12 @@ describe("OSVSource discriminator regression tests", () => {
     }
   })
 
-  test("createOSVSource({ failOnScannerError: true }) throws on batch query failure", async () => {
+  test("createOSVSource({ failOnScannerError: true }) throws on batch query failure", () => {
     const source = createOSVSource({ failOnScannerError: true })
 
     // Mock fetch to throw for batch queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (urlStr.includes("querybatch")) {
         throw new Error("Network error during batch query")
@@ -87,7 +87,7 @@ describe("OSVSource discriminator regression tests", () => {
 
     // Mock fetch to throw for batch queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (urlStr.includes("querybatch")) {
         throw new Error("Network error during batch query")
@@ -108,12 +108,12 @@ describe("OSVSource discriminator regression tests", () => {
     }
   })
 
-  test("createOSVSource({ failOnScannerError: true, osv: { disableBatch: true } }) throws on individual query failure", async () => {
+  test("createOSVSource({ failOnScannerError: true, osv: { disableBatch: true } }) throws on individual query failure", () => {
     const source = createOSVSource({ failOnScannerError: true, osv: { disableBatch: true } })
 
     // Mock fetch to throw for individual queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
@@ -141,7 +141,7 @@ describe("OSVSource discriminator regression tests", () => {
 
     // Mock fetch to throw for individual queries (single package uses /query, not querybatch)
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
@@ -169,7 +169,7 @@ describe("OSVSource discriminator regression tests", () => {
 
     // Mock fetch to throw for individual queries (single package uses /query, not querybatch)
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
@@ -195,7 +195,7 @@ describe("OSVSource discriminator regression tests", () => {
     const source = createOSVSource({ ignore: ["CVE-2024-1234"], failOnScannerError: true })
     const originalFetch = globalThis.fetch
     // @ts-expect-error - assigning mock for testing
-    globalThis.fetch = async (url: string | Request | URL) => {
+    globalThis.fetch = (url: string | Request | URL) => {
       const urlStr = fetchInputUrl(url)
       // Use batch mode by providing 2+ packages - OSV only uses batch when > 1 package
       if (urlStr.includes("querybatch")) {
@@ -252,7 +252,7 @@ describe("OSVSource discriminator regression tests", () => {
     })
     const originalFetch = globalThis.fetch
     // @ts-expect-error - assigning mock for testing
-    globalThis.fetch = async (url: string | Request | URL) => {
+    globalThis.fetch = (url: string | Request | URL) => {
       const urlStr = fetchInputUrl(url)
       // Use batch mode by providing 2+ packages - OSV only uses batch when > 1 package
       if (urlStr.includes("querybatch")) {
@@ -303,13 +303,13 @@ describe("OSVSource discriminator regression tests", () => {
   })
 
   // Failure-path regression tests: verify failOnScannerError survives in mixed calls
-  test("mixed legacy ignore array with failOnScannerError rejects on failure", async () => {
+  test("mixed legacy ignore array with failOnScannerError rejects on failure", () => {
     const source = createOSVSource({ ignore: ["CVE-2024-1234"], failOnScannerError: true })
     const packages = [makePackage("pkg-a", "0.5.0")]
 
     // Mock fetch to throw for both batch and individual queries (single package uses /query)
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (
         urlStr.includes("querybatch") ||
@@ -330,7 +330,7 @@ describe("OSVSource discriminator regression tests", () => {
     }
   })
 
-  test("mixed legacy packages config with failOnScannerError rejects on failure", async () => {
+  test("mixed legacy packages config with failOnScannerError rejects on failure", () => {
     const source = createOSVSource({
       packages: { "pkg-a": { vulnerabilities: ["CVE-2024-5678"] } },
       failOnScannerError: true,
@@ -339,7 +339,7 @@ describe("OSVSource discriminator regression tests", () => {
 
     // Mock fetch to throw for both batch and individual queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (
         urlStr.includes("querybatch") ||

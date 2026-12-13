@@ -72,6 +72,7 @@ export async function withRetry<T>(
 
   for (let attempt = 1; attempt <= config.maxAttempts; attempt++) {
     try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- retry attempts must run sequentially
       const result = await operation()
 
       if (attempt > 1) {
@@ -99,6 +100,7 @@ export async function withRetry<T>(
         nextDelay: delay,
       })
 
+      // oxlint-disable-next-line eslint/no-await-in-loop -- exponential backoff waits sequentially between attempts
       await sleep(delay)
     }
   }

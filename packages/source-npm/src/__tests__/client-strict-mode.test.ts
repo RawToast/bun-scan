@@ -25,14 +25,14 @@ describe("NpmAuditClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on batch query failure when failOnScannerError is true", async () => {
+  test("rethrows on batch query failure when failOnScannerError is true", () => {
     const client = createNpmAuditClient({
       failOnScannerError: true,
     })
 
     // Mock fetch to throw for bulk advisory queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
         throw new Error("Network error during bulk query")
@@ -66,7 +66,7 @@ describe("NpmAuditClient strict mode behavior", () => {
     const originalFetch = globalThis.fetch
     let queryCallCount = 0
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
         queryCallCount++
@@ -93,14 +93,14 @@ describe("NpmAuditClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on batch query failure when failOnScannerError is true (batched path)", async () => {
+  test("rethrows on batch query failure when failOnScannerError is true (batched path)", () => {
     const client = createNpmAuditClient({
       failOnScannerError: true,
     })
 
     // Mock fetch to throw for bulk advisory queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
         throw new Error("Network error during bulk query")
@@ -131,7 +131,7 @@ describe("NpmAuditClient strict mode behavior", () => {
     const originalFetch = globalThis.fetch
     let queryCallCount = 0
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
       const urlStr = fetchInputUrl(url)
       if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
         queryCallCount++

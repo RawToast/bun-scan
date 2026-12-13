@@ -18,10 +18,10 @@ let originalLogLevel: string | undefined
 // Helper to mock bulk fetch - supports error throw or success response
 const withMockedBulkFetch = async (
   options: { error: string } | { response: Record<string, unknown> },
-  fn: () => Promise<unknown>,
+  fn: () => void | Promise<unknown>,
 ): Promise<void> => {
   const originalFetch = globalThis.fetch
-  const mockFetch = async (url: string | Request | URL, _options?: RequestInit) => {
+  const mockFetch = (url: string | Request | URL, _options?: RequestInit) => {
     // Normalize URL: handle Request objects which don't have a working toString() for URL matching
     const urlStr = fetchInputUrl(url)
     if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
@@ -37,7 +37,7 @@ const withMockedBulkFetch = async (
   globalThis.fetch = mockFetch
 
   try {
-    await fn()
+    await Promise.resolve(fn())
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -47,7 +47,7 @@ describe("NpmSource", () => {
   beforeEach(() => {
     originalLogLevel = Bun.env.BUN_SCAN_LOG_LEVEL
     Bun.env.BUN_SCAN_LOG_LEVEL = "error"
-    setSleep(async () => {})
+    setSleep(() => Promise.resolve())
   })
 
   afterEach(() => {
@@ -379,7 +379,7 @@ describe("NpmSource discriminator regression tests", () => {
   beforeEach(() => {
     originalLogLevel = Bun.env.BUN_SCAN_LOG_LEVEL
     Bun.env.BUN_SCAN_LOG_LEVEL = "error"
-    setSleep(async () => {})
+    setSleep(() => Promise.resolve())
   })
 
   afterEach(() => {
@@ -395,7 +395,7 @@ describe("NpmSource discriminator regression tests", () => {
     const source = createNpmSource({ failOnScannerError: true })
     const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
-    await withMockedBulkFetch({ error: "Network error during bulk query" }, async () => {
+    await withMockedBulkFetch({ error: "Network error during bulk query" }, () => {
       // Should throw because failOnScannerError was correctly passed through via discriminator
       expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
     })
@@ -416,7 +416,7 @@ describe("NpmSource discriminator regression tests", () => {
     const source = createNpmSource({ failOnScannerError: true, npm: { timeoutMs: 30000 } })
     const packages = [makePackage("pkg-a", "1.0.0")]
 
-    await withMockedBulkFetch({ error: "Network error during bulk query" }, async () => {
+    await withMockedBulkFetch({ error: "Network error during bulk query" }, () => {
       // Should throw because failOnScannerError was correctly passed through
       expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
     })
@@ -508,7 +508,7 @@ describe("NpmSource discriminator regression tests", () => {
     const packages = [makePackage("pkg-a", "0.5.0")]
 
     // Should throw even with ignore config present
-    await withMockedBulkFetch({ error: "Network error during bulk query" }, async () => {
+    await withMockedBulkFetch({ error: "Network error during bulk query" }, () => {
       expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
     })
   })
@@ -521,7 +521,7 @@ describe("NpmSource discriminator regression tests", () => {
     const packages = [makePackage("pkg-a", "0.5.0")]
 
     // Should throw even with packages config present
-    await withMockedBulkFetch({ error: "Network error during bulk query" }, async () => {
+    await withMockedBulkFetch({ error: "Network error during bulk query" }, () => {
       expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
     })
   })
