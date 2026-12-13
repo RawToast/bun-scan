@@ -1,4 +1,4 @@
-import { z } from "zod"
+import { object, optional, record, string } from "@repo/validate"
 import { logger } from "@repo/core"
 import { scanner } from "./scanner.js"
 
@@ -87,10 +87,10 @@ async function testPackages(packageSpecs: string[]): Promise<void> {
   }
 }
 
-const PackageJsonSchema = z.object({
-  dependencies: z.record(z.string(), z.string()).optional(),
-  devDependencies: z.record(z.string(), z.string()).optional(),
-  peerDependencies: z.record(z.string(), z.string()).optional(),
+const PackageJsonSchema = object({
+  dependencies: optional(record(string())),
+  devDependencies: optional(record(string())),
+  peerDependencies: optional(record(string())),
 })
 
 async function scanPackageJson(packageJsonPath: string) {

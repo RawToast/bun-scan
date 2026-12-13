@@ -23,7 +23,7 @@
       "name": "@repo/core",
       "version": "0.0.0",
       "dependencies": {
-        "zod": "4.6.7",
+        "@repo/validate": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "1.4.5",
@@ -33,17 +33,15 @@
     },
     "packages/scanner": {
       "name": "bun-scan",
-      "version": "1.1.4-beta.1",
+      "version": "2.0.0-beta.1",
       "bin": {
         "bun-scan": "./dist/cli.js",
-      },
-      "dependencies": {
-        "zod": "4.6.7",
       },
       "devDependencies": {
         "@repo/core": "workspace:*",
         "@repo/source-npm": "workspace:*",
         "@repo/source-osv": "workspace:*",
+        "@repo/validate": "workspace:*",
         "@types/bun": "1.4.5",
         "bun-types": "1.4.5",
         "tsrs": "7.1.0-rc.4",
@@ -54,7 +52,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@repo/core": "workspace:*",
-        "zod": "4.6.7",
+        "@repo/validate": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "1.4.5",
@@ -68,8 +66,17 @@
       "dependencies": {
         "@pandatix/js-cvss": "0.4.4",
         "@repo/core": "workspace:*",
-        "zod": "4.6.7",
+        "@repo/validate": "workspace:*",
       },
+      "devDependencies": {
+        "@types/bun": "1.4.5",
+        "bun-types": "1.4.5",
+        "tsrs": "7.1.0-rc.4",
+      },
+    },
+    "packages/validate": {
+      "name": "@repo/validate",
+      "version": "0.0.0",
       "devDependencies": {
         "@types/bun": "1.4.5",
         "bun-types": "1.4.5",
@@ -178,6 +185,8 @@
 
     "@repo/source-osv": ["@repo/source-osv@workspace:packages/source-osv"],
 
+    "@repo/validate": ["@repo/validate@workspace:packages/validate"],
+
     "@tsrs/darwin-arm64": ["@tsrs/darwin-arm64@7.1.0-rc.4", "", { "os": "darwin", "cpu": "arm64" }, "sha512-lURTnUpShqa6uD23hEal3+IrQDLQ9D/0x2VI0k1lMremoIeDlN1Blu2KANz3uuHeanRgvtBMgwge5xHZz38nJA=="],
 
     "@tsrs/darwin-x64": ["@tsrs/darwin-x64@7.1.0-rc.4", "", { "os": "darwin", "cpu": "x64" }, "sha512-puQdLK/GrgeUgndWlwBCTvDapSoLg5I1bK58b6l/6Y6W8B7X9rlbzR/T2A4V3NlgKf1Yl1AC/nMn9191w18Ysw=="],
@@ -253,7 +262,5 @@
     "turbo": ["turbo@2.11.14", "", { "optionalDependencies": { "@turbo/darwin-64": "2.11.14", "@turbo/darwin-arm64": "2.11.14", "@turbo/linux-64": "2.11.14", "@turbo/linux-arm64": "2.11.14", "@turbo/windows-64": "2.11.14", "@turbo/windows-arm64": "2.11.14" }, "bin": { "turbo": "bin/turbo" } }, "sha512-Gbr1JioMrSQDTDOsDiyTslb5SHtmsoG51U9N10umeX/in6wvQL0Ph978WyMR1e4nc6L9j/xPFLdq/wMJRuEHbw=="],
 
     "undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
-
-    "zod": ["zod@4.6.7", "", {}, "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="],
   }
 }

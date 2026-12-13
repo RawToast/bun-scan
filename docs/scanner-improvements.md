@@ -14,6 +14,8 @@ The comparison used bun-scan at `22eb3cfbbebc50452d4585dc4e5d986d0a245824` and [
 
 ## Persistent caching
 
+See the [global cache implementation plan](global-cache-plan.md) for the proposed local, cross-repository cache and council review.
+
 The peer caches per package version, with a configurable 24-hour TTL and a bypass switch. Its [scanner](https://github.com/muneebs/bun-security-scanner/blob/2d86589ab89ba4bdfd82fc8b168de6472ff28431/src/scanner.ts) applies current ignore rules after cache retrieval. Preserve that separation.
 
 The peer's detail client converts any unsuccessful HTTP response into `null`. Its backend then stores an empty advisory list. A reproduction returned no findings on an HTTP 503 in strict mode, persisted the empty result, and made zero requests on a second scan. See [detail fetching](https://github.com/muneebs/bun-security-scanner/blob/2d86589ab89ba4bdfd82fc8b168de6472ff28431/src/client.ts#L68-L71) and [cache storage](https://github.com/muneebs/bun-security-scanner/blob/2d86589ab89ba4bdfd82fc8b168de6472ff28431/src/cache.ts).

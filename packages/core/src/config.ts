@@ -1,4 +1,16 @@
-import { z } from "zod"
+import type { Infer } from "@repo/validate"
+import {
+  array,
+  boolean,
+  enumeration,
+  fallback,
+  number,
+  object,
+  optional,
+  record,
+  string,
+  ValidationError,
+} from "@repo/validate"
 import { DEFAULT_SOURCE } from "./types.js"
 import { logger } from "./logger.js"
 import { ENV, OSV_API } from "./constants.js"
@@ -24,75 +36,75 @@ export const CONFIG_DEFAULTS = {
 /**
  * Schema for package-specific ignore rules
  */
-const IgnorePackageRuleSchema = z.object({
+const IgnorePackageRuleSchema = object({
   /** Vulnerability IDs to ignore for this package (CVE-*, GHSA-*) */
-  vulnerabilities: z.array(z.string()).optional(),
+  vulnerabilities: optional(array(string())),
   /** Ignore until this date (ISO 8601 format) - for temporary ignores */
-  until: z.string().optional(),
+  until: optional(string()),
   /** Reason for ignoring (for documentation) */
-  reason: z.string().optional(),
+  reason: optional(string()),
 })
 
 /**
  * Schema for the ignore configuration file (legacy)
  */
-export const IgnoreConfigSchema = z.object({
+export const IgnoreConfigSchema = object({
   /** Vulnerability IDs to ignore globally (CVE-*, GHSA-*) */
-  ignore: z.array(z.string()).optional(),
+  ignore: optional(array(string())),
   /** Package-specific ignore rules */
-  packages: z.record(z.string(), IgnorePackageRuleSchema).optional(),
+  packages: optional(record(IgnorePackageRuleSchema)),
 })
 
-export type IgnoreConfig = z.infer<typeof IgnoreConfigSchema>
+export type IgnoreConfig = Infer<typeof IgnoreConfigSchema>
 
 /**
  * Schema for OSV source configuration
  */
-const OsvConfigSchema = z.object({
+const OsvConfigSchema = object({
   /** OSV API base URL */
-  apiBaseUrl: z.string().optional(),
+  apiBaseUrl: optional(string()),
   /** Request timeout in milliseconds */
-  timeoutMs: z.number().optional(),
+  timeoutMs: optional(number()),
   /** Disable batch queries (use individual queries) */
-  disableBatch: z.boolean().optional(),
+  disableBatch: optional(boolean()),
 })
 
 /**
  * Schema for npm source configuration
  */
-const NpmConfigSchema = z.object({
+const NpmConfigSchema = object({
   /** npm registry URL */
-  registryUrl: z.string().optional(),
+  registryUrl: optional(string()),
   /** Request timeout in milliseconds */
-  timeoutMs: z.number().optional(),
+  timeoutMs: optional(number()),
 })
 
 /**
  * Schema for the full configuration file including source selection
  */
-export const ConfigSchema = z.object({
+export const ConfigSchema = object({
   /** Vulnerability data source */
-  source: z.enum(["osv", "npm", "both"]).catch(DEFAULT_SOURCE).optional(),
+  source: optional(fallback(enumeration(["osv", "npm", "both"]), DEFAULT_SOURCE)),
   /** Vulnerability IDs to ignore globally (CVE-*, GHSA-*) */
-  ignore: z.array(z.string()).optional(),
+  ignore: optional(array(string())),
   /** Package-specific ignore rules */
-  packages: z.record(z.string(), IgnorePackageRuleSchema).optional(),
+  packages: optional(record(IgnorePackageRuleSchema)),
   /** Logging level */
-  logLevel: z.enum(["debug", "info", "warn", "error"]).optional(),
+  logLevel: optional(enumeration(["debug", "info", "warn", "error"])),
   /** Report warnings to Bun (causes install prompt). Set false to print only. */
-  bunReportWarnings: z.boolean().optional(),
+  bunReportWarnings: optional(boolean()),
   /** Fail on scanner errors (block install). Env var overrides config file (escape hatch). */
-  failOnScannerError: z.boolean().optional(),
+  failOnScannerError: optional(boolean()),
   /** OSV source configuration */
-  osv: OsvConfigSchema.optional(),
+  osv: optional(OsvConfigSchema),
   /** npm source configuration */
-  npm: NpmConfigSchema.optional(),
+  npm: optional(NpmConfigSchema),
 })
 
-export type Config = z.infer<typeof ConfigSchema>
-export type IgnorePackageRule = z.infer<typeof IgnorePackageRuleSchema>
-export type OsvConfig = z.infer<typeof OsvConfigSchema>
-export type NpmConfig = z.infer<typeof NpmConfigSchema>
+export type Config = Infer<typeof ConfigSchema>
+export type IgnorePackageRule = Infer<typeof IgnorePackageRuleSchema>
+export type OsvConfig = Infer<typeof OsvConfigSchema>
+export type NpmConfig = Infer<typeof NpmConfigSchema>
 
 /**
  * Compiled package rule with Set for O(1) vulnerability lookups
@@ -251,7 +263,7 @@ function handleConfigError(filename: string, error: unknown, strict: boolean): v
     )
   }
 
-  if (error instanceof z.ZodError) {
+  if (error instanceof ValidationError) {
     logger.warn(`Invalid config in ${filename}`, {
       errors: error.issues.map((e) => `${e.path.join(".")}: ${e.message}`),
     })

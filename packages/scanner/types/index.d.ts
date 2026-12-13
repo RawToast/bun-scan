@@ -1,5 +1,4 @@
 /// <reference types="bun-types" />
-import type { z } from "zod"
 
 // ============================================================================
 // Core Types (from @repo/core)
@@ -164,53 +163,6 @@ export interface ConfigDefaults {
 
 /** Default configuration values */
 export declare const CONFIG_DEFAULTS: ConfigDefaults
-
-/** Zod schema for ignore config validation */
-export declare const IgnoreConfigSchema: z.ZodObject<{
-  ignore: z.ZodOptional<z.ZodArray<z.ZodString>>
-  packages: z.ZodOptional<
-    z.ZodRecord<
-      z.ZodString,
-      z.ZodObject<{
-        vulnerabilities: z.ZodOptional<z.ZodArray<z.ZodString>>
-        until: z.ZodOptional<z.ZodString>
-        reason: z.ZodOptional<z.ZodString>
-      }>
-    >
-  >
-}>
-
-/** Zod schema for full config validation */
-export declare const ConfigSchema: z.ZodObject<{
-  source: z.ZodOptional<z.ZodCatch<z.ZodEnum<["osv", "npm", "both"]>>>
-  ignore: z.ZodOptional<z.ZodArray<z.ZodString>>
-  packages: z.ZodOptional<
-    z.ZodRecord<
-      z.ZodString,
-      z.ZodObject<{
-        vulnerabilities: z.ZodOptional<z.ZodArray<z.ZodString>>
-        until: z.ZodOptional<z.ZodString>
-        reason: z.ZodOptional<z.ZodString>
-      }>
-    >
-  >
-  logLevel: z.ZodOptional<z.ZodEnum<["debug", "info", "warn", "error"]>>
-  bunReportWarnings: z.ZodOptional<z.ZodBoolean>
-  failOnScannerError: z.ZodOptional<z.ZodBoolean>
-  osv: z.ZodOptional<
-    z.ZodObject<{
-      apiBaseUrl: z.ZodOptional<z.ZodString>
-      timeoutMs: z.ZodOptional<z.ZodNumber>
-      disableBatch: z.ZodOptional<z.ZodBoolean>
-    }>
-  >
-  npm: z.ZodOptional<
-    z.ZodObject<{
-      registryUrl: z.ZodOptional<z.ZodString>
-      timeoutMs: z.ZodOptional<z.ZodNumber>
-    }>
-  >
-}>
 
 /** Load config from .bun-scan.json or .bun-scan.config.json */
 export declare function loadConfig(): Promise<Config>

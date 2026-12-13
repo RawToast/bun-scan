@@ -1,119 +1,120 @@
-import { z } from "zod"
+import type { Infer } from "@repo/validate"
+import { any, array, object, optional, record, string } from "@repo/validate"
 
 // OSV API request schema
-export const OSVQuerySchema = z.object({
-  commit: z.string().optional(),
-  version: z.string().optional(),
-  package: z
-    .object({
-      name: z.string(),
-      ecosystem: z.string(),
-      purl: z.string().optional(),
-    })
-    .optional(),
-  page_token: z.string().optional(),
+export const OSVQuerySchema = object({
+  commit: optional(string()),
+  version: optional(string()),
+  package: optional(
+    object({
+      name: string(),
+      ecosystem: string(),
+      purl: optional(string()),
+    }),
+  ),
+  page_token: optional(string()),
 })
 
 // OSV affected package schema
-export const OSVAffectedSchema = z.object({
-  package: z.object({
-    name: z.string(),
-    ecosystem: z.string(),
-    purl: z.string().optional(),
+export const OSVAffectedSchema = object({
+  package: object({
+    name: string(),
+    ecosystem: string(),
+    purl: optional(string()),
   }),
-  ranges: z
-    .array(
-      z.object({
-        type: z.string(),
-        repo: z.string().optional(),
-        events: z.array(
-          z.object({
-            introduced: z.string().optional(),
-            fixed: z.string().optional(),
-            last_affected: z.string().optional(),
+  ranges: optional(
+    array(
+      object({
+        type: string(),
+        repo: optional(string()),
+        events: array(
+          object({
+            introduced: optional(string()),
+            fixed: optional(string()),
+            last_affected: optional(string()),
           }),
         ),
       }),
-    )
-    .optional(),
-  versions: z.array(z.string()).optional(),
-  ecosystem_specific: z.record(z.string(), z.any()).optional(),
-  database_specific: z.record(z.string(), z.any()).optional(),
+    ),
+  ),
+  versions: optional(array(string())),
+  ecosystem_specific: optional(record(any())),
+  database_specific: optional(record(any())),
 })
 
 // OSV vulnerability schema
-export const OSVVulnerabilitySchema = z.object({
-  id: z.string(),
-  summary: z.string().optional(),
-  details: z.string().optional(),
-  modified: z.string().optional(),
-  published: z.string().optional(),
-  withdrawn: z.string().optional(),
-  aliases: z.array(z.string()).optional(),
-  related: z.array(z.string()).optional(),
-  schema_version: z.string().optional(),
-  affected: z.array(OSVAffectedSchema).optional(),
-  references: z
-    .array(
-      z.object({
-        type: z.string().optional(),
-        url: z.string(),
+export const OSVVulnerabilitySchema = object({
+  id: string(),
+  summary: optional(string()),
+  details: optional(string()),
+  modified: optional(string()),
+  published: optional(string()),
+  withdrawn: optional(string()),
+  aliases: optional(array(string())),
+  related: optional(array(string())),
+  schema_version: optional(string()),
+  affected: optional(array(OSVAffectedSchema)),
+  references: optional(
+    array(
+      object({
+        type: optional(string()),
+        url: string(),
       }),
-    )
-    .optional(),
-  database_specific: z.record(z.string(), z.any()).optional(),
-  severity: z
-    .array(
-      z.object({
-        type: z.string(),
-        score: z.string(),
+    ),
+  ),
+  database_specific: optional(record(any())),
+  severity: optional(
+    array(
+      object({
+        type: string(),
+        score: string(),
       }),
-    )
-    .optional(),
-  ecosystem_specific: z.record(z.string(), z.any()).optional(),
-  credits: z
-    .array(
-      z.object({
-        name: z.string(),
-        contact: z.array(z.string()).optional(),
-        type: z.string().optional(),
+    ),
+  ),
+  ecosystem_specific: optional(record(any())),
+  credits: optional(
+    array(
+      object({
+        name: string(),
+        contact: optional(array(string())),
+        type: optional(string()),
       }),
-    )
-    .optional(),
+    ),
+  ),
 })
 
 // OSV API response schema
-export const OSVResponseSchema = z.object({
-  vulns: z.array(OSVVulnerabilitySchema).optional(),
-  next_page_token: z.string().optional(),
+export const OSVResponseSchema = object({
+  vulns: optional(array(OSVVulnerabilitySchema)),
+  next_page_token: optional(string()),
 })
 
 // OSV batch query schemas
-export const OSVBatchQuerySchema = z.object({
-  queries: z.array(OSVQuerySchema),
+export const OSVBatchQuerySchema = object({
+  queries: array(OSVQuerySchema),
 })
 
-export const OSVBatchResponseSchema = z.object({
-  results: z.array(
-    z.object({
-      vulns: z
-        .array(
-          z.object({
-            id: z.string(),
-            modified: z.string(),
+export const OSVBatchResponseSchema = object({
+  results: array(
+    object({
+      vulns: optional(
+        array(
+          object({
+            id: string(),
+            modified: string(),
           }),
-        )
-        .optional(),
-      next_page_token: z.string().optional(),
+        ),
+      ),
+      next_page_token: optional(string()),
     }),
   ),
 })
 
 // Exported types
-export type OSVQuery = z.infer<typeof OSVQuerySchema>
-export type OSVAffected = z.infer<typeof OSVAffectedSchema>
-export type OSVVulnerability = z.infer<typeof OSVVulnerabilitySchema>
-export type OSVResponse = z.infer<typeof OSVResponseSchema>
-export type OSVBatchQuery = z.infer<typeof OSVBatchQuerySchema>
-export type OSVBatchResponse = z.infer<typeof OSVBatchResponseSchema>
+export type OSVQuery = Infer<typeof OSVQuerySchema>
+export type OSVAffected = Infer<typeof OSVAffectedSchema>
+export type OSVVulnerability = Infer<typeof OSVVulnerabilitySchema>
+export type OSVResponse = Infer<typeof OSVResponseSchema>
+export type OSVBatchQuery = Infer<typeof OSVBatchQuerySchema>
+export type OSVBatchResponse = Infer<typeof OSVBatchResponseSchema>
 export type OSVSeverity = NonNullable<OSVVulnerability["severity"]>[number]
