@@ -161,7 +161,7 @@ describe("MultiSourceScanner", () => {
       failOnScannerError: true,
     })
 
-    await expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
+    expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
   })
 
   describe("failOnScannerError behavior", () => {
@@ -184,7 +184,7 @@ describe("MultiSourceScanner", () => {
         failOnScannerError: true,
       })
 
-      await expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
+      expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
     })
 
     test("throws with descriptive error when all sources fail", async () => {

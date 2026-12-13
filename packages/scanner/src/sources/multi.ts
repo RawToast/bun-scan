@@ -26,61 +26,6 @@ export function createMultiSourceScanner(
 
   const failOnError = options?.failOnScannerError ?? false
 
-  /**
-   * Compare severity levels - returns true if a is higher severity than b
-   */
-  function isHigherSeverity(a: SecurityAdvisory["level"], b: SecurityAdvisory["level"]): boolean {
-    const priority: Record<string, number> = { fatal: 2, warn: 1 }
-    return (priority[a] ?? 0) > (priority[b] ?? 0)
-  }
-
-  /**
-   * Deduplicate advisories by package + any overlapping id/alias
-   * When duplicates exist, keep the one with highest severity (fatal > warn)
-   */
-  function deduplicateAdvisories(advisories: SecurityAdvisory[]): SecurityAdvisory[] {
-    // Map from key -> advisory, where key is "package:id" for any id/alias
-    const map = new Map<string, SecurityAdvisory>()
-
-    for (const advisory of advisories) {
-      const currentIds = new Set([advisory.id, ...advisory.aliases])
-      const packageKey = advisory.package
-
-      // Find if any existing entry shares an id/alias with this advisory
-      let existingKey: string | null = null
-      for (const id of currentIds) {
-        const key = `${packageKey}:${id}`
-        if (map.has(key)) {
-          existingKey = key
-          break
-        }
-      }
-
-      if (!existingKey) {
-        // No existing entry - add all id/alias keys pointing to this advisory
-        for (const id of currentIds) {
-          map.set(`${packageKey}:${id}`, advisory)
-        }
-        continue
-      }
-
-      // Existing entry found - keep the one with higher severity
-      const existing = map.get(existingKey)!
-      const winner = isHigherSeverity(advisory.level, existing.level) ? advisory : existing
-
-      // Merge all IDs from both advisories and update all keys to point to winner
-      const existingIds = new Set([existing.id, ...existing.aliases])
-      const mergedIds = new Set([...currentIds, ...existingIds])
-
-      for (const id of mergedIds) {
-        map.set(`${packageKey}:${id}`, winner)
-      }
-    }
-
-    // De-dupe map values (multiple keys point at same object)
-    return Array.from(new Set(map.values()))
-  }
-
   async function scan(packages: Bun.Security.Package[]): Promise<SecurityAdvisory[]> {
     const sourceNames = sources.map((s) => s.name).join(", ")
     logger.info(`Scanning with sources: ${sourceNames}`)
@@ -127,4 +72,59 @@ export function createMultiSourceScanner(
   return {
     scan,
   }
+}
+
+/**
+ * Compare severity levels - returns true if a is higher severity than b
+ */
+function isHigherSeverity(a: SecurityAdvisory["level"], b: SecurityAdvisory["level"]): boolean {
+  const priority: Record<string, number> = { fatal: 2, warn: 1 }
+  return (priority[a] ?? 0) > (priority[b] ?? 0)
+}
+
+/**
+ * Deduplicate advisories by package + any overlapping id/alias
+ * When duplicates exist, keep the one with highest severity (fatal > warn)
+ */
+function deduplicateAdvisories(advisories: SecurityAdvisory[]): SecurityAdvisory[] {
+  // Map from key -> advisory, where key is "package:id" for any id/alias
+  const map = new Map<string, SecurityAdvisory>()
+
+  for (const advisory of advisories) {
+    const currentIds = new Set([advisory.id, ...advisory.aliases])
+    const packageKey = advisory.package
+
+    // Find if any existing entry shares an id/alias with this advisory
+    let existingKey: string | null = null
+    for (const id of currentIds) {
+      const key = `${packageKey}:${id}`
+      if (map.has(key)) {
+        existingKey = key
+        break
+      }
+    }
+
+    if (!existingKey) {
+      // No existing entry - add all id/alias keys pointing to this advisory
+      for (const id of currentIds) {
+        map.set(`${packageKey}:${id}`, advisory)
+      }
+      continue
+    }
+
+    // Existing entry found - keep the one with higher severity
+    const existing = map.get(existingKey)!
+    const winner = isHigherSeverity(advisory.level, existing.level) ? advisory : existing
+
+    // Merge all IDs from both advisories and update all keys to point to winner
+    const existingIds = new Set([existing.id, ...existing.aliases])
+    const mergedIds = new Set([...currentIds, ...existingIds])
+
+    for (const id of mergedIds) {
+      map.set(`${packageKey}:${id}`, winner)
+    }
+  }
+
+  // De-dupe map values (multiple keys point at same object)
+  return Array.from(new Set(map.values()))
 }

@@ -1,9 +1,16 @@
 import { beforeEach, afterEach, describe, expect, test } from "bun:test"
 import type { VulnerabilitySource } from "@repo/core"
 import { createOSVSource } from "../index.js"
-import { setSleep, resetSleep } from "@repo/core"
+import { fetchInputUrl, resetSleep, setSleep } from "@repo/core"
 
 let originalLogLevel: string | undefined
+
+const makePackage = (name: string, version: string): Bun.Security.Package => ({
+  name,
+  version,
+  tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+  requestedRange: "*",
+})
 
 describe("OSVSource", () => {
   beforeEach(() => {
@@ -35,13 +42,6 @@ describe("OSVSource", () => {
 })
 
 describe("OSVSource discriminator regression tests", () => {
-  const makePackage = (name: string, version: string): Bun.Security.Package => ({
-    name,
-    version,
-    tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
-    requestedRange: "*",
-  })
-
   beforeEach(() => {
     originalLogLevel = Bun.env.BUN_SCAN_LOG_LEVEL
     Bun.env.BUN_SCAN_LOG_LEVEL = "error"
@@ -63,7 +63,7 @@ describe("OSVSource discriminator regression tests", () => {
     // Mock fetch to throw for batch queries
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       if (urlStr.includes("querybatch")) {
         throw new Error("Network error during batch query")
       }
@@ -76,7 +76,7 @@ describe("OSVSource discriminator regression tests", () => {
       const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
       // Should throw because failOnScannerError was correctly passed through via discriminator
-      await expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
+      expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -88,7 +88,7 @@ describe("OSVSource discriminator regression tests", () => {
     // Mock fetch to throw for batch queries
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       if (urlStr.includes("querybatch")) {
         throw new Error("Network error during batch query")
       }
@@ -114,7 +114,7 @@ describe("OSVSource discriminator regression tests", () => {
     // Mock fetch to throw for individual queries
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
         throw new Error("Network error during individual query")
@@ -128,7 +128,7 @@ describe("OSVSource discriminator regression tests", () => {
       const packages = [makePackage("pkg-a", "1.0.0")]
 
       // Should throw because failOnScannerError was correctly passed through
-      await expect(source.scan(packages)).rejects.toThrow("Network error during individual query")
+      expect(source.scan(packages)).rejects.toThrow("Network error during individual query")
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -142,7 +142,7 @@ describe("OSVSource discriminator regression tests", () => {
     // Mock fetch to throw for individual queries (single package uses /query, not querybatch)
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
         throw new Error("Network error during individual query")
@@ -170,7 +170,7 @@ describe("OSVSource discriminator regression tests", () => {
     // Mock fetch to throw for individual queries (single package uses /query, not querybatch)
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
         throw new Error("Network error during individual query")
@@ -196,7 +196,7 @@ describe("OSVSource discriminator regression tests", () => {
     const originalFetch = globalThis.fetch
     // @ts-expect-error - assigning mock for testing
     globalThis.fetch = async (url: string | Request | URL) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       // Use batch mode by providing 2+ packages - OSV only uses batch when > 1 package
       if (urlStr.includes("querybatch")) {
         return new Response(
@@ -253,7 +253,7 @@ describe("OSVSource discriminator regression tests", () => {
     const originalFetch = globalThis.fetch
     // @ts-expect-error - assigning mock for testing
     globalThis.fetch = async (url: string | Request | URL) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       // Use batch mode by providing 2+ packages - OSV only uses batch when > 1 package
       if (urlStr.includes("querybatch")) {
         return new Response(
@@ -310,7 +310,7 @@ describe("OSVSource discriminator regression tests", () => {
     // Mock fetch to throw for both batch and individual queries (single package uses /query)
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       if (
         urlStr.includes("querybatch") ||
         (urlStr.includes("/query") && !urlStr.includes("querybatch"))
@@ -324,7 +324,7 @@ describe("OSVSource discriminator regression tests", () => {
 
     try {
       // Should throw even with ignore config present
-      await expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
+      expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -340,7 +340,7 @@ describe("OSVSource discriminator regression tests", () => {
     // Mock fetch to throw for both batch and individual queries
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       if (
         urlStr.includes("querybatch") ||
         (urlStr.includes("/query") && !urlStr.includes("querybatch"))
@@ -354,7 +354,7 @@ describe("OSVSource discriminator regression tests", () => {
 
     try {
       // Should throw even with packages config present
-      await expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
+      expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
     } finally {
       globalThis.fetch = originalFetch
     }

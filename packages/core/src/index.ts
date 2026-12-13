@@ -13,6 +13,10 @@ export { createLogger, logger } from "./logger.js"
 export type { RetryConfig } from "./retry.js"
 export { DEFAULT_RETRY_CONFIG, resetSleep, setSleep, sleep, withRetry } from "./retry.js"
 
+// Fetch helpers
+export type { FetchInput } from "./fetch-input.js"
+export { fetchInputUrl } from "./fetch-input.js"
+
 // Config
 export type {
   CompiledIgnoreConfig,

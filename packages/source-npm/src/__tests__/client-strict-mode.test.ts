@@ -1,14 +1,15 @@
 import { beforeEach, afterEach, describe, expect, test } from "bun:test"
+import { fetchInputUrl } from "@repo/core"
 import { createNpmAuditClient } from "../client.js"
 
-describe("NpmAuditClient strict mode behavior", () => {
-  const makePackage = (name: string, version: string): Bun.Security.Package => ({
-    name,
-    version,
-    tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
-    requestedRange: "*",
-  })
+const makePackage = (name: string, version: string): Bun.Security.Package => ({
+  name,
+  version,
+  tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+  requestedRange: "*",
+})
 
+describe("NpmAuditClient strict mode behavior", () => {
   let originalLogLevel: string | undefined
 
   beforeEach(() => {
@@ -32,7 +33,7 @@ describe("NpmAuditClient strict mode behavior", () => {
     // Mock fetch to throw for bulk advisory queries
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
         throw new Error("Network error during bulk query")
       }
@@ -48,7 +49,7 @@ describe("NpmAuditClient strict mode behavior", () => {
         makePackage("pkg-c", "3.0.0"),
       ]
 
-      await expect(client.queryVulnerabilities(packages)).rejects.toThrow(
+      expect(client.queryVulnerabilities(packages)).rejects.toThrow(
         "Network error during bulk query",
       )
     } finally {
@@ -66,7 +67,7 @@ describe("NpmAuditClient strict mode behavior", () => {
     let queryCallCount = 0
 
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
         queryCallCount++
         throw new Error("Network error during bulk query")
@@ -100,7 +101,7 @@ describe("NpmAuditClient strict mode behavior", () => {
     // Mock fetch to throw for bulk advisory queries
     const originalFetch = globalThis.fetch
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
         throw new Error("Network error during bulk query")
       }
@@ -113,7 +114,7 @@ describe("NpmAuditClient strict mode behavior", () => {
       // Use 1001+ packages to trigger queryInBatches() (batch threshold is 1000)
       const packages = Array.from({ length: 1001 }, (_, i) => makePackage(`pkg-${i}`, "1.0.0"))
 
-      await expect(client.queryVulnerabilities(packages)).rejects.toThrow(
+      expect(client.queryVulnerabilities(packages)).rejects.toThrow(
         "Network error during bulk query",
       )
     } finally {
@@ -131,7 +132,7 @@ describe("NpmAuditClient strict mode behavior", () => {
     let queryCallCount = 0
 
     const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+      const urlStr = fetchInputUrl(url)
       if (urlStr.includes("-/npm/v1/security/advisories/bulk")) {
         queryCallCount++
         throw new Error("Network error during bulk query")

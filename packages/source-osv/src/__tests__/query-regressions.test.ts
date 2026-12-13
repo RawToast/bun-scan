@@ -133,13 +133,13 @@ describe("OSV query regressions", () => {
           ],
           [["b", "2.0.0", "b-last"]],
         ])
-        expect(result.map((a) => `${a.package}:${a.id}`).sort()).toEqual([
+        expect(result.map((a) => `${a.package}:${a.id}`).toSorted()).toEqual([
           "a:a-only",
           "a:shared",
           "b:b-only",
           "b:shared",
         ])
-        expect(details.sort()).toEqual(["a-only", "b-only", "shared"])
+        expect(details.toSorted()).toEqual(["a-only", "b-only", "shared"])
       },
     )
   })
@@ -167,9 +167,9 @@ describe("OSV query regressions", () => {
             pkg("a"),
             pkg("b"),
           ])
-          if (strict) await expect(scan).rejects.toThrow("400")
+          if (strict) expect(scan).rejects.toThrow("400")
           else
-            expect((await scan).map((a) => `${a.package}:${a.id}`).sort()).toEqual([
+            expect((await scan).map((a) => `${a.package}:${a.id}`).toSorted()).toEqual([
               "a:first",
               "b:complete",
             ])
@@ -183,7 +183,7 @@ describe("OSV query regressions", () => {
     await withServer(
       () => Response.json({ results: [{}] }),
       async (apiBaseUrl) => {
-        await expect(
+        expect(
           createOSVSource({ osv: { apiBaseUrl }, failOnScannerError: true }).scan([
             pkg("a"),
             pkg("b"),
@@ -205,7 +205,7 @@ describe("OSV query regressions", () => {
         })
       },
       async (apiBaseUrl) => {
-        await expect(
+        expect(
           createOSVSource({ osv: { apiBaseUrl }, failOnScannerError: true }).scan([
             pkg("a"),
             pkg("b"),
@@ -271,7 +271,7 @@ describe("OSV query regressions", () => {
             pkg("a"),
             pkg("b"),
           ])
-          if (strict) await expect(scan).rejects.toThrow("400")
+          if (strict) expect(scan).rejects.toThrow("400")
           else expect((await scan).map((a) => `${a.package}:${a.id}`)).toEqual(["a:good"])
         },
       )

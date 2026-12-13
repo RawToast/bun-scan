@@ -32,50 +32,6 @@ export function createNpmAuditClient(options: CreateNpmAuditClientOptions = {}):
   const failOnError = options.failOnScannerError ?? false
 
   /**
-   * Deduplicate packages by name@version to avoid redundant queries
-   */
-  function deduplicatePackages(packages: Bun.Security.Package[]): Bun.Security.Package[] {
-    const packageMap = new Map<string, Bun.Security.Package>()
-
-    for (const pkg of packages) {
-      const key = `${pkg.name}@${pkg.version}`
-      if (!packageMap.has(key)) {
-        packageMap.set(key, pkg)
-      }
-    }
-
-    const uniquePackages = Array.from(packageMap.values())
-
-    if (uniquePackages.length < packages.length) {
-      logger.debug(
-        `Deduplicated ${packages.length} packages to ${uniquePackages.length} unique packages`,
-      )
-    }
-
-    return uniquePackages
-  }
-
-  /**
-   * Build npm audit request payload
-   * Groups packages by name and collects their versions
-   */
-  function buildRequestPayload(packages: Bun.Security.Package[]): NpmAuditRequest {
-    const payload: NpmAuditRequest = {}
-
-    for (const pkg of packages) {
-      if (!payload[pkg.name]) {
-        payload[pkg.name] = []
-      }
-      const versions = payload[pkg.name]
-      if (versions && !versions.includes(pkg.version)) {
-        versions.push(pkg.version)
-      }
-    }
-
-    return payload
-  }
-
-  /**
    * Execute bulk advisory query with gzip compression
    */
   async function executeBulkQuery(payload: NpmAuditRequest): Promise<NpmAdvisory[]> {
@@ -223,4 +179,48 @@ export function createNpmAuditClient(options: CreateNpmAuditClientOptions = {}):
   return {
     queryVulnerabilities,
   }
+}
+
+/**
+ * Deduplicate packages by name@version to avoid redundant queries
+ */
+function deduplicatePackages(packages: Bun.Security.Package[]): Bun.Security.Package[] {
+  const packageMap = new Map<string, Bun.Security.Package>()
+
+  for (const pkg of packages) {
+    const key = `${pkg.name}@${pkg.version}`
+    if (!packageMap.has(key)) {
+      packageMap.set(key, pkg)
+    }
+  }
+
+  const uniquePackages = Array.from(packageMap.values())
+
+  if (uniquePackages.length < packages.length) {
+    logger.debug(
+      `Deduplicated ${packages.length} packages to ${uniquePackages.length} unique packages`,
+    )
+  }
+
+  return uniquePackages
+}
+
+/**
+ * Build npm audit request payload
+ * Groups packages by name and collects their versions
+ */
+function buildRequestPayload(packages: Bun.Security.Package[]): NpmAuditRequest {
+  const payload: NpmAuditRequest = {}
+
+  for (const pkg of packages) {
+    if (!payload[pkg.name]) {
+      payload[pkg.name] = []
+    }
+    const versions = payload[pkg.name]
+    if (versions && !versions.includes(pkg.version)) {
+      versions.push(pkg.version)
+    }
+  }
+
+  return payload
 }

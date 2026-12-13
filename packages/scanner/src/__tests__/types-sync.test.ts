@@ -3,7 +3,9 @@ import * as scannerExports from "../index.js"
 import type * as PublishedTypes from "../../types/index.js"
 
 // Compile-time checks verifying src/index.ts stays assignable to hand-written types/index.d.ts
+// Generic conditional signatures are required to compare types for exact equality.
 type Equal<A, B> =
+  // oxlint-disable-next-line typescript/no-unnecessary-type-parameters
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 type Assert<T extends true> = T
 
@@ -14,7 +16,7 @@ type _CheckIgnorePackageRule = Assert<
 >
 type _CheckOsvConfig = Assert<Equal<scannerExports.OsvConfig, PublishedTypes.OsvConfig>>
 type _CheckNpmConfig = Assert<Equal<scannerExports.NpmConfig, PublishedTypes.NpmConfig>>
-const _scannerSync: typeof PublishedTypes.scanner = scannerExports.scanner
+const scannerSync: typeof PublishedTypes.scanner = scannerExports.scanner
 
 /**
  * This test ensures the hand-written types/index.d.ts stays in sync
@@ -67,7 +69,7 @@ describe("Types Sync", () => {
   })
 
   test("scanner has correct interface", () => {
-    expect(_scannerSync).toBe(scannerExports.scanner)
+    expect(scannerSync).toBe(scannerExports.scanner)
     expect(scannerExports.scanner).toBeDefined()
     expect(scannerExports.scanner.version).toBe("1")
     expect(typeof scannerExports.scanner.scan).toBe("function")

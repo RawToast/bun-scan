@@ -73,7 +73,7 @@ describe("Retry Logic", () => {
         delayMs: 10,
       }
 
-      await expect(withRetry(operation, "test operation", config)).rejects.toThrow("Always fails")
+      expect(withRetry(operation, "test operation", config)).rejects.toThrow("Always fails")
 
       expect(attempts).toBe(2)
     })
@@ -187,7 +187,7 @@ describe("Retry Logic", () => {
         },
       }
 
-      await expect(withRetry(operation, "test operation", config)).rejects.toThrow("HTTP 400")
+      expect(withRetry(operation, "test operation", config)).rejects.toThrow("HTTP 400")
 
       // Should fail on first attempt without retry
       expect(attempts).toBe(1)

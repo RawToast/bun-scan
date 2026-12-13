@@ -346,7 +346,7 @@ describe("Scanner", () => {
         },
       ]
 
-      await expect(scanner.scan({ packages })).resolves.toEqual([])
+      expect(scanner.scan({ packages })).resolves.toEqual([])
     })
   })
 
@@ -496,7 +496,7 @@ describe("Scanner", () => {
         },
       ]
 
-      await expect(scanner.scan({ packages })).rejects.toThrow()
+      expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
 
     test("re-throws scanner errors when env var is set", async () => {
@@ -518,7 +518,7 @@ describe("Scanner", () => {
         },
       ]
 
-      await expect(scanner.scan({ packages })).rejects.toThrow()
+      expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
 
     test("does not throw when failOnScannerError is false (default)", async () => {
@@ -556,7 +556,7 @@ describe("Scanner", () => {
         },
       ]
 
-      await expect(scanner.scan({ packages })).rejects.toThrow(/failed to load config/)
+      expect(scanner.scan({ packages })).rejects.toThrow(/failed to load config/)
     })
 
     test("env var overrides config file when they disagree (config=false, env=true)", async () => {
@@ -583,7 +583,7 @@ describe("Scanner", () => {
       ]
 
       // Env wins: scanner should throw because env=true overrides config=false
-      await expect(scanner.scan({ packages })).rejects.toThrow()
+      expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
   })
 })

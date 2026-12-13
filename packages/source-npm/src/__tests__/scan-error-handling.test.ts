@@ -41,7 +41,7 @@ describe("NpmSource scan error handling", () => {
       expect(result).toEqual([])
 
       const scanFailure = errorSpy.mock.calls.find(([message]) =>
-        String(message).includes("[npm] Scan failed"),
+        message.includes("[npm] Scan failed"),
       )
       expect(scanFailure).toBeDefined()
       expect(String(scanFailure?.[0])).toContain("npm registry returned 503: Service Unavailable")
@@ -73,7 +73,7 @@ describe("NpmSource scan error handling", () => {
       expect(result).toEqual([])
 
       const scanFailure = errorSpy.mock.calls.find(([message]) =>
-        String(message).includes("[npm] Scan failed"),
+        message.includes("[npm] Scan failed"),
       )
       expect(scanFailure).toBeDefined()
       expect(String(scanFailure?.[0])).toContain("audit endpoint unavailable")
@@ -97,12 +97,12 @@ describe("NpmSource scan error handling", () => {
 
     try {
       const source = createNpmSource({ failOnScannerError: true })
-      await expect(source.scan([makePackage("left-pad", "1.0.0")])).rejects.toThrow(
+      expect(source.scan([makePackage("left-pad", "1.0.0")])).rejects.toThrow(
         "npm registry returned 503: Service Unavailable",
       )
 
       const scanFailure = errorSpy.mock.calls.find(([message]) =>
-        String(message).includes("[npm] Scan failed"),
+        message.includes("[npm] Scan failed"),
       )
       expect(scanFailure).toBeDefined()
     } finally {

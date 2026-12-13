@@ -170,13 +170,13 @@ describe("Config", () => {
       await writeConfigFile({ source: "both" }, ".bun-scan.config.json")
       expect((await loadConfig()).source).toBe("both")
       Bun.env[ENV_VAR] = "true"
-      await expect(loadConfig()).rejects.toThrow("failed to load config file .bun-scan.json")
+      expect(loadConfig()).rejects.toThrow("failed to load config file .bun-scan.json")
     })
 
     test("throws on malformed config when env var is true", async () => {
       await Bun.write(".bun-scan.json", "{ invalid json")
       Bun.env[ENV_VAR] = "true"
-      await expect(loadConfig()).rejects.toThrow()
+      expect(loadConfig()).rejects.toThrow()
     })
 
     test("does not throw on malformed config when env var is not set", async () => {
@@ -335,7 +335,6 @@ describe("TOCTOU race condition handling in strict mode", () => {
     // In strict mode, TOCTOU race (ENOENT) should NOT throw - return defaults instead
     let config: Awaited<ReturnType<typeof import("../config.js").loadConfig>> | undefined
     try {
-      const { loadConfig } = await import("../config.js")
       config = await loadConfig()
     } finally {
       // Restore Bun.file - guaranteed even if assertion fails
@@ -386,7 +385,6 @@ describe("TOCTOU race condition handling in strict mode", () => {
 
     let config: Awaited<ReturnType<typeof import("../config.js").loadConfig>> | undefined
     try {
-      const { loadConfig } = await import("../config.js")
       // This should NOT throw even in strict mode - missing config is not fatal
       config = await loadConfig()
     } finally {
@@ -425,8 +423,7 @@ describe("TOCTOU race condition handling in strict mode", () => {
     }
 
     try {
-      const { loadConfig } = await import("../config.js")
-      await expect(loadConfig()).rejects.toThrow("failed to load config file")
+      expect(loadConfig()).rejects.toThrow("failed to load config file")
     } finally {
       Bun.file = originalBunFileFn
     }

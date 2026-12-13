@@ -57,13 +57,6 @@ export function createOSVClient(options: CreateOSVClientOptions = {}): OSVClient
     }, `OSV ${path}`)
   }
 
-  function createQuery(pkg: Bun.Security.Package): OSVQuery {
-    return {
-      package: { name: pkg.name, ecosystem: OSV_API.DEFAULT_ECOSYSTEM },
-      version: pkg.version,
-    }
-  }
-
   async function executeBatchQuery(queries: OSVQuery[]): Promise<OSVBatchResponse["results"]> {
     const parsed = await request("/querybatch", (data) => OSVBatchResponseSchema.parse(data), {
       queries,
@@ -205,4 +198,11 @@ export function createOSVClient(options: CreateOSVClientOptions = {}): OSVClient
   }
 
   return { queryMatches }
+}
+
+function createQuery(pkg: Bun.Security.Package): OSVQuery {
+  return {
+    package: { name: pkg.name, ecosystem: OSV_API.DEFAULT_ECOSYSTEM },
+    version: pkg.version,
+  }
 }
