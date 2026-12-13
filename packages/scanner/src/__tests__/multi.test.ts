@@ -25,8 +25,8 @@ describe("MultiSourceScanner", () => {
   test("runs single source and returns results", async () => {
     const mockSource: VulnerabilitySource = {
       name: "mock",
-      async scan() {
-        return [makeAdvisory({ id: "CVE-1", package: "test-pkg" })]
+      scan() {
+        return Promise.resolve([makeAdvisory({ id: "CVE-1", package: "test-pkg" })])
       },
     }
 
@@ -40,21 +40,21 @@ describe("MultiSourceScanner", () => {
   test("deduplicates results when ids or aliases overlap", async () => {
     const source1: VulnerabilitySource = {
       name: "source1",
-      async scan() {
-        return [
+      scan() {
+        return Promise.resolve([
           makeAdvisory({ id: "GHSA-aaaa-bbbb-cccc", aliases: ["CVE-1"], package: "pkg" }),
           makeAdvisory({ id: "CVE-2", level: "fatal", package: "pkg" }),
-        ]
+        ])
       },
     }
 
     const source2: VulnerabilitySource = {
       name: "source2",
-      async scan() {
-        return [
+      scan() {
+        return Promise.resolve([
           makeAdvisory({ id: "CVE-1", level: "fatal", package: "pkg" }),
           makeAdvisory({ id: "CVE-3", package: "pkg" }),
-        ]
+        ])
       },
     }
 
@@ -84,9 +84,9 @@ describe("MultiSourceScanner", () => {
 
     const fastSource: VulnerabilitySource = {
       name: "fast",
-      async scan() {
+      scan() {
         fastDone = true
-        return []
+        return Promise.resolve([])
       },
     }
 
@@ -104,15 +104,15 @@ describe("MultiSourceScanner", () => {
   test("handles source failures gracefully", async () => {
     const failingSource: VulnerabilitySource = {
       name: "failing",
-      async scan() {
-        throw new Error("API error")
+      scan() {
+        return Promise.reject(new Error("API error"))
       },
     }
 
     const workingSource: VulnerabilitySource = {
       name: "working",
-      async scan() {
-        return [makeAdvisory({ id: "CVE-1", package: "pkg" })]
+      scan() {
+        return Promise.resolve([makeAdvisory({ id: "CVE-1", package: "pkg" })])
       },
     }
 
@@ -136,8 +136,8 @@ describe("MultiSourceScanner", () => {
 
     const workingSource: VulnerabilitySource = {
       name: "working",
-      async scan() {
-        return [makeAdvisory({ id: "CVE-1", package: "pkg" })]
+      scan() {
+        return Promise.resolve([makeAdvisory({ id: "CVE-1", package: "pkg" })])
       },
     }
 
@@ -148,7 +148,7 @@ describe("MultiSourceScanner", () => {
     expect(results).toHaveLength(1)
   })
 
-  test("throws on sync-throwing source when failOnScannerError is true", async () => {
+  test("throws on sync-throwing source when failOnScannerError is true", () => {
     const syncThrowSource: VulnerabilitySource = {
       name: "sync-fail",
       // Note: NOT async - this is a synchronous throw
@@ -161,22 +161,22 @@ describe("MultiSourceScanner", () => {
       failOnScannerError: true,
     })
 
-    await expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
+    expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
   })
 
   describe("failOnScannerError behavior", () => {
-    test("throws when any source fails and failOnScannerError is true", async () => {
+    test("throws when any source fails and failOnScannerError is true", () => {
       const failingSource: VulnerabilitySource = {
         name: "failing",
-        async scan() {
-          throw new Error("API error")
+        scan() {
+          return Promise.reject(new Error("API error"))
         },
       }
 
       const workingSource: VulnerabilitySource = {
         name: "working",
-        async scan() {
-          return [makeAdvisory({ id: "CVE-1", package: "pkg" })]
+        scan() {
+          return Promise.resolve([makeAdvisory({ id: "CVE-1", package: "pkg" })])
         },
       }
 
@@ -184,21 +184,21 @@ describe("MultiSourceScanner", () => {
         failOnScannerError: true,
       })
 
-      await expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
+      expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
     })
 
     test("throws with descriptive error when all sources fail", async () => {
       const failing1: VulnerabilitySource = {
         name: "osv",
-        async scan() {
-          throw new Error("timeout")
+        scan() {
+          return Promise.reject(new Error("timeout"))
         },
       }
 
       const failing2: VulnerabilitySource = {
         name: "npm",
-        async scan() {
-          throw new Error("network error")
+        scan() {
+          return Promise.reject(new Error("network error"))
         },
       }
 
@@ -230,8 +230,8 @@ describe("MultiSourceScanner", () => {
     test("error message includes source names and reasons", async () => {
       const failing: VulnerabilitySource = {
         name: "osv",
-        async scan() {
-          throw new Error("connection refused")
+        scan() {
+          return Promise.reject(new Error("connection refused"))
         },
       }
 
@@ -254,15 +254,15 @@ describe("MultiSourceScanner", () => {
     test("does not throw on source failure when failOnScannerError is false", async () => {
       const failingSource: VulnerabilitySource = {
         name: "failing",
-        async scan() {
-          throw new Error("API error")
+        scan() {
+          return Promise.reject(new Error("API error"))
         },
       }
 
       const workingSource: VulnerabilitySource = {
         name: "working",
-        async scan() {
-          return [makeAdvisory({ id: "CVE-1", package: "pkg" })]
+        scan() {
+          return Promise.resolve([makeAdvisory({ id: "CVE-1", package: "pkg" })])
         },
       }
 

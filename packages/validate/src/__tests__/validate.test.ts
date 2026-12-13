@@ -278,16 +278,18 @@ describe("@repo/validate", () => {
 
       // Compile-time check: reqAny and reqUnknown must be required keys, opt* must be optional
       type AssertRequired<T, K extends keyof T> =
+        // oxlint-disable-next-line typescript/no-generated-empty-object-type -- An empty shape intentionally tests whether the key can be omitted.
         Record<never, never> extends Pick<T, K> ? never : true
       type AssertOptional<T, K extends keyof T> =
+        // oxlint-disable-next-line typescript/no-generated-empty-object-type -- An empty shape intentionally tests whether the key can be omitted.
         Record<never, never> extends Pick<T, K> ? true : never
-      const _checks: [
+      const checks: [
         AssertRequired<ShapeType, "reqAny">,
         AssertRequired<ShapeType, "reqUnknown">,
         AssertOptional<ShapeType, "optAny">,
         AssertOptional<ShapeType, "optUnknown">,
       ] = [true, true, true, true]
-      expect(_checks).toEqual([true, true, true, true])
+      expect(checks).toEqual([true, true, true, true])
 
       const parsed = Shape.parse({ reqAny: 1, reqUnknown: "x" })
       expect(parsed).toEqual({ reqAny: 1, reqUnknown: "x" })

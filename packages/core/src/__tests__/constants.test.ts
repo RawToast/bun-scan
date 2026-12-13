@@ -1,27 +1,27 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { ENV, getConfig, HTTP, OSV_API, PERFORMANCE, SECURITY } from "../constants.js"
 
-describe("Constants", () => {
-  const envKeys = [...Object.values(ENV), "TEST_VAR"]
+const captureEnv = (keys: string[]) => {
+  const originalEnv: Record<string, string | undefined> = {}
 
-  const captureEnv = (keys: string[]) => {
-    const originalEnv: Record<string, string | undefined> = {}
+  for (const key of keys) {
+    originalEnv[key] = Bun.env[key]
+    delete Bun.env[key]
+  }
 
+  return () => {
     for (const key of keys) {
-      originalEnv[key] = Bun.env[key]
-      delete Bun.env[key]
-    }
-
-    return () => {
-      for (const key of keys) {
-        if (originalEnv[key] === undefined) {
-          delete Bun.env[key]
-        } else {
-          Bun.env[key] = originalEnv[key]
-        }
+      if (originalEnv[key] === undefined) {
+        delete Bun.env[key]
+      } else {
+        Bun.env[key] = originalEnv[key]
       }
     }
   }
+}
+
+describe("Constants", () => {
+  const envKeys = [...Object.values(ENV), "TEST_VAR"]
 
   let restoreEnv: (() => void) | undefined
 
@@ -144,17 +144,15 @@ describe("Constants", () => {
 
     test("uses custom parser when provided", () => {
       Bun.env.TEST_VAR = "100"
-      const parser = (val: string) => Number.parseInt(val, 10) * 2
-      const result = getConfig("TEST_VAR", 0, parser)
+      const result = getConfig("TEST_VAR", 0, (val) => Number.parseInt(val, 10) * 2)
       expect(result).toBe(200)
     })
 
     test("returns default when custom parser throws", () => {
       Bun.env.TEST_VAR = "invalid"
-      const parser = (_val: string) => {
+      const result = getConfig("TEST_VAR", 42, () => {
         throw new Error("Parse error")
-      }
-      const result = getConfig("TEST_VAR", 42, parser)
+      })
       expect(result).toBe(42)
     })
   })

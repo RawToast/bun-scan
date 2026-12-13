@@ -14,13 +14,7 @@ const ENV_VAR = "BUN_SCAN_FAIL_ON_SCANNER_ERROR"
  */
 async function cleanupConfigFiles(): Promise<void> {
   const files = [".bun-scan.json", ".bun-scan.config.json"]
-  for (const file of files) {
-    const f = Bun.file(file)
-    if (await f.exists()) {
-      const { unlink } = await import("node:fs/promises")
-      await unlink(file).catch(() => {})
-    }
-  }
+  await Promise.all(files.map((file) => rm(file, { force: true })))
 }
 
 describe("Scanner", () => {
@@ -336,7 +330,7 @@ describe("Scanner", () => {
       expect(result).toEqual([])
     })
 
-    test("does not throw on query errors in lenient mode", async () => {
+    test("does not throw on query errors in lenient mode", () => {
       const packages: Bun.Security.Package[] = [
         {
           name: "any-package",
@@ -346,7 +340,7 @@ describe("Scanner", () => {
         },
       ]
 
-      await expect(scanner.scan({ packages })).resolves.toEqual([])
+      expect(scanner.scan({ packages })).resolves.toEqual([])
     })
   })
 
@@ -496,7 +490,7 @@ describe("Scanner", () => {
         },
       ]
 
-      await expect(scanner.scan({ packages })).rejects.toThrow()
+      expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
 
     test("re-throws scanner errors when env var is set", async () => {
@@ -518,7 +512,7 @@ describe("Scanner", () => {
         },
       ]
 
-      await expect(scanner.scan({ packages })).rejects.toThrow()
+      expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
 
     test("does not throw when failOnScannerError is false (default)", async () => {
@@ -556,7 +550,7 @@ describe("Scanner", () => {
         },
       ]
 
-      await expect(scanner.scan({ packages })).rejects.toThrow(/failed to load config/)
+      expect(scanner.scan({ packages })).rejects.toThrow(/failed to load config/)
     })
 
     test("env var overrides config file when they disagree (config=false, env=true)", async () => {
@@ -583,7 +577,7 @@ describe("Scanner", () => {
       ]
 
       // Env wins: scanner should throw because env=true overrides config=false
-      await expect(scanner.scan({ packages })).rejects.toThrow()
+      expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
   })
 })

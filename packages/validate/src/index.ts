@@ -182,7 +182,7 @@ export function enumeration<const T extends readonly [string, ...string[]]>(
   const expected = values.map((v) => JSON.stringify(v)).join(" | ")
   return createSchema((input, path) => {
     if (typeof input === "string" && allowed.has(input)) {
-      return { ok: true, value: input as T[number] }
+      return { ok: true, value: input }
     }
     return {
       ok: false,

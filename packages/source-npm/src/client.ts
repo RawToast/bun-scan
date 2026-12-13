@@ -7,7 +7,13 @@ import type { NpmAdvisory, NpmAuditRequest } from "./schema.js"
 import { NpmAuditResponseSchema } from "./schema.js"
 import { NPM_AUDIT_API, HTTP } from "./constants.js"
 import type { NpmConfig } from "@repo/core"
-import { CONFIG_DEFAULTS, withRetry, logger } from "@repo/core"
+import {
+  CONFIG_DEFAULTS,
+  PERFORMANCE,
+  logger,
+  mapSettledWithConcurrency,
+  withRetry,
+} from "@repo/core"
 
 /** npm Audit Client interface */
 export interface NpmAuditClient {
@@ -30,50 +36,6 @@ export function createNpmAuditClient(options: CreateNpmAuditClientOptions = {}):
   const registryUrl = npmConfig.registryUrl ?? NPM_AUDIT_API.REGISTRY_URL
   const timeout = npmConfig.timeoutMs ?? NPM_AUDIT_API.TIMEOUT_MS
   const failOnError = options.failOnScannerError ?? false
-
-  /**
-   * Deduplicate packages by name@version to avoid redundant queries
-   */
-  function deduplicatePackages(packages: Bun.Security.Package[]): Bun.Security.Package[] {
-    const packageMap = new Map<string, Bun.Security.Package>()
-
-    for (const pkg of packages) {
-      const key = `${pkg.name}@${pkg.version}`
-      if (!packageMap.has(key)) {
-        packageMap.set(key, pkg)
-      }
-    }
-
-    const uniquePackages = Array.from(packageMap.values())
-
-    if (uniquePackages.length < packages.length) {
-      logger.debug(
-        `Deduplicated ${packages.length} packages to ${uniquePackages.length} unique packages`,
-      )
-    }
-
-    return uniquePackages
-  }
-
-  /**
-   * Build npm audit request payload
-   * Groups packages by name and collects their versions
-   */
-  function buildRequestPayload(packages: Bun.Security.Package[]): NpmAuditRequest {
-    const payload: NpmAuditRequest = {}
-
-    for (const pkg of packages) {
-      if (!payload[pkg.name]) {
-        payload[pkg.name] = []
-      }
-      const versions = payload[pkg.name]
-      if (versions && !versions.includes(pkg.version)) {
-        versions.push(pkg.version)
-      }
-    }
-
-    return payload
-  }
 
   /**
    * Execute bulk advisory query with gzip compression
@@ -139,36 +101,51 @@ export function createNpmAuditClient(options: CreateNpmAuditClientOptions = {}):
   }
 
   /**
-   * Query packages in batches when count exceeds max
+   * Query packages in batches with bounded concurrency when count exceeds max
    */
   async function queryInBatches(packages: Bun.Security.Package[]): Promise<NpmAdvisory[]> {
-    const advisories: NpmAdvisory[] = []
+    const batches: { startIndex: number; batch: Bun.Security.Package[] }[] = []
     const batchSize = NPM_AUDIT_API.MAX_PACKAGES_PER_REQUEST
 
     for (let i = 0; i < packages.length; i += batchSize) {
-      const batch = packages.slice(i, i + batchSize)
-      const payload = buildRequestPayload(batch)
+      batches.push({ startIndex: i, batch: packages.slice(i, i + batchSize) })
+    }
 
-      try {
-        const batchAdvisories = await executeBulkQuery(payload)
-        advisories.push(...batchAdvisories)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+    const results = await mapSettledWithConcurrency(
+      batches,
+      PERFORMANCE.MAX_CONCURRENT_DETAILS,
+      async ({ startIndex, batch }) => {
+        try {
+          return await executeBulkQuery(buildRequestPayload(batch))
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
 
-        // Strict mode: rethrow instead of continuing with next batch
-        if (failOnError) {
-          logger.error(`Batch query failed for ${batch.length} packages (strict mode)`, {
+          // Strict mode: rethrow instead of continuing with next batch
+          if (failOnError) {
+            logger.error(`Batch query failed for ${batch.length} packages (strict mode)`, {
+              error: message,
+              startIndex,
+            })
+            throw error
+          }
+
+          logger.error(`Batch query failed for ${batch.length} packages`, {
             error: message,
-            startIndex: i,
+            startIndex,
           })
-          throw error
+          // Continue with other batches rather than failing completely
+          return []
         }
+      },
+      { stopOnError: failOnError },
+    )
 
-        logger.error(`Batch query failed for ${batch.length} packages`, {
-          error: message,
-          startIndex: i,
-        })
-        // Continue with next batch rather than failing completely
+    const advisories: NpmAdvisory[] = []
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        advisories.push(...result.value)
+      } else {
+        throw result.reason
       }
     }
 
@@ -188,13 +165,13 @@ export function createNpmAuditClient(options: CreateNpmAuditClientOptions = {}):
     const uniquePackages = deduplicatePackages(packages)
     logger.debug(`Scanning ${uniquePackages.length} unique packages (${packages.length} total)`)
 
-    // Build request payload: { "package-name": ["version1", "version2"] }
-    const requestPayload = buildRequestPayload(uniquePackages)
-
     // Process in batches if needed
     if (uniquePackages.length > NPM_AUDIT_API.MAX_PACKAGES_PER_REQUEST) {
       return await queryInBatches(uniquePackages)
     }
+
+    // Build request payload: { "package-name": ["version1", "version2"] }
+    const requestPayload = buildRequestPayload(uniquePackages)
 
     // Single query - wrap with error handling for strict mode
     try {
@@ -223,4 +200,48 @@ export function createNpmAuditClient(options: CreateNpmAuditClientOptions = {}):
   return {
     queryVulnerabilities,
   }
+}
+
+/**
+ * Deduplicate packages by name@version to avoid redundant queries
+ */
+function deduplicatePackages(packages: Bun.Security.Package[]): Bun.Security.Package[] {
+  const packageMap = new Map<string, Bun.Security.Package>()
+
+  for (const pkg of packages) {
+    const key = `${pkg.name}@${pkg.version}`
+    if (!packageMap.has(key)) {
+      packageMap.set(key, pkg)
+    }
+  }
+
+  const uniquePackages = Array.from(packageMap.values())
+
+  if (uniquePackages.length < packages.length) {
+    logger.debug(
+      `Deduplicated ${packages.length} packages to ${uniquePackages.length} unique packages`,
+    )
+  }
+
+  return uniquePackages
+}
+
+/**
+ * Build npm audit request payload
+ * Groups packages by name and collects their versions
+ */
+function buildRequestPayload(packages: Bun.Security.Package[]): NpmAuditRequest {
+  const payload: NpmAuditRequest = {}
+
+  for (const pkg of packages) {
+    if (!payload[pkg.name]) {
+      payload[pkg.name] = []
+    }
+    const versions = payload[pkg.name]
+    if (versions && !versions.includes(pkg.version)) {
+      versions.push(pkg.version)
+    }
+  }
+
+  return payload
 }

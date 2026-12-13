@@ -1,22 +1,22 @@
 import { beforeEach, afterEach, describe, expect, test } from "bun:test"
 import { createOSVClient } from "../client.js"
-import { setSleep, resetSleep } from "@repo/core"
+import { fetchInputUrl, resetSleep, setSleep } from "@repo/core"
 
 let originalLogLevel: string | undefined
 
-describe("OSVClient strict mode behavior", () => {
-  const makePackage = (name: string, version: string): Bun.Security.Package => ({
-    name,
-    version,
-    tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
-    requestedRange: "*",
-  })
+const makePackage = (name: string, version: string): Bun.Security.Package => ({
+  name,
+  version,
+  tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+  requestedRange: "*",
+})
 
+describe("OSVClient strict mode behavior", () => {
   beforeEach(() => {
     originalLogLevel = Bun.env.BUN_SCAN_LOG_LEVEL
     Bun.env.BUN_SCAN_LOG_LEVEL = "error"
     // Stub sleep to avoid slow tests due to retries
-    setSleep(async () => {})
+    setSleep(() => Promise.resolve())
   })
 
   afterEach(() => {
@@ -28,15 +28,15 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on batch query failure when failOnScannerError is true", async () => {
+  test("rethrows on batch query failure when failOnScannerError is true", () => {
     const client = createOSVClient({
       failOnScannerError: true,
     })
 
     // Mock fetch to throw for batch queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
+      const urlStr = fetchInputUrl(url)
       if (urlStr.includes("querybatch")) {
         throw new Error("Network error during batch query")
       }
@@ -52,9 +52,7 @@ describe("OSVClient strict mode behavior", () => {
         makePackage("pkg-c", "3.0.0"),
       ]
 
-      await expect(client.queryMatches(packages)).rejects.toThrow(
-        "Network error during batch query",
-      )
+      expect(client.queryMatches(packages)).rejects.toThrow("Network error during batch query")
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -68,8 +66,8 @@ describe("OSVClient strict mode behavior", () => {
 
     // Mock fetch to throw for batch queries
     const originalFetch = globalThis.fetch
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
+      const urlStr = fetchInputUrl(url)
       if (urlStr.includes("querybatch")) {
         throw new Error("Network error during batch query")
       }
@@ -89,7 +87,7 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on individual query failure when failOnScannerError is true (disableBatch: true)", async () => {
+  test("rethrows on individual query failure when failOnScannerError is true (disableBatch: true)", () => {
     // Create client with batch disabled so it uses individual queries (querySinglePackage path)
     const client = createOSVClient({
       failOnScannerError: true,
@@ -99,8 +97,8 @@ describe("OSVClient strict mode behavior", () => {
     // Mock fetch to throw for individual queries
     const originalFetch = globalThis.fetch
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
+      const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
         throw new Error("Network error during individual query")
@@ -114,9 +112,7 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0")]
 
       // Should throw because strict mode is enabled
-      await expect(client.queryMatches(packages)).rejects.toThrow(
-        "Network error during individual query",
-      )
+      expect(client.queryMatches(packages)).rejects.toThrow("Network error during individual query")
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -133,8 +129,8 @@ describe("OSVClient strict mode behavior", () => {
     const originalFetch = globalThis.fetch
     let queryCallCount = 0
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
+      const urlStr = fetchInputUrl(url)
       // Match individual query endpoint (not batch)
       if (urlStr.includes("/query") && !urlStr.includes("querybatch")) {
         queryCallCount++
@@ -164,7 +160,7 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on vulnerability detail fetch failure when failOnScannerError is true", async () => {
+  test("rethrows on vulnerability detail fetch failure when failOnScannerError is true", () => {
     const client = createOSVClient({
       failOnScannerError: true,
     })
@@ -173,8 +169,8 @@ describe("OSVClient strict mode behavior", () => {
     // but fail when trying to fetch the individual vulnerability
     const originalFetch = globalThis.fetch
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
+      const urlStr = fetchInputUrl(url)
 
       // Batch query succeeds and returns a vuln ID
       if (urlStr.includes("querybatch")) {
@@ -201,9 +197,7 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
       // Should throw in strict mode
-      await expect(client.queryMatches(packages)).rejects.toThrow(
-        "Failed to fetch vulnerability details",
-      )
+      expect(client.queryMatches(packages)).rejects.toThrow("Failed to fetch vulnerability details")
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -217,8 +211,8 @@ describe("OSVClient strict mode behavior", () => {
     // but fail when trying to fetch the individual vulnerability
     const originalFetch = globalThis.fetch
 
-    const mockFetch = async (url: string | Request | URL, options?: RequestInit) => {
-      const urlStr = url.toString()
+    const mockFetch = (url: string | Request | URL, options?: RequestInit) => {
+      const urlStr = fetchInputUrl(url)
 
       // Batch query succeeds and returns a vuln ID
       if (urlStr.includes("querybatch")) {

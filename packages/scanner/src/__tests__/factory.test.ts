@@ -40,6 +40,6 @@ describe("createSources", () => {
   test("returns both sources for 'both'", () => {
     const sources = createSources("both", emptyConfig)
     expect(sources).toHaveLength(2)
-    expect(sources.map((s) => s.name).sort()).toEqual(["npm", "osv"])
+    expect(sources.map((s) => s.name).toSorted()).toEqual(["npm", "osv"])
   })
 })
