@@ -26,6 +26,18 @@ export interface VulnerabilityProcessor {
   ): SecurityAdvisory[]
 }
 
+function groupPackagesByName(
+  packages: Bun.Security.Package[],
+): Map<string, Bun.Security.Package[]> {
+  const groups = new Map<string, Bun.Security.Package[]>()
+  for (const pkg of packages) {
+    const group = groups.get(pkg.name)
+    if (group) group.push(pkg)
+    else groups.set(pkg.name, [pkg])
+  }
+  return groups
+}
+
 /**
  * Create a vulnerability processor
  * Handles vulnerability-to-package matching and advisory generation
@@ -146,13 +158,7 @@ export function createVulnerabilityProcessor(
     vulnerabilities: OSVVulnerability[],
     packages: Bun.Security.Package[],
   ): SecurityAdvisory[] {
-    const packagesByName = new Map<string, Bun.Security.Package[]>()
-    for (const pkg of packages) {
-      const existing = packagesByName.get(pkg.name)
-      if (existing) existing.push(pkg)
-      else packagesByName.set(pkg.name, [pkg])
-    }
-
+    const packagesByName = groupPackagesByName(packages)
     const matches: OSVMatch[] = []
     for (const vulnerability of vulnerabilities) {
       for (const affected of vulnerability.affected ?? []) {

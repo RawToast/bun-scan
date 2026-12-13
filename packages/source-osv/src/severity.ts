@@ -60,34 +60,32 @@ function extractHighestCVSSScore(severities: OSVVulnerability["severity"]): numb
   return highestScore
 }
 
+/** Validate the full v4 vector, then score only base metrics as we do for v2 and v3. */
+function cvss4BaseScore(value: string): number {
+  const vector = new CVSS40(value)
+  const base = new CVSS40()
+  for (const metric of ["AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA", "SC", "SI", "SA"]) {
+    base.Set(metric, vector.Get(metric))
+  }
+  return base.Score()
+}
+
+function scoreVector(value: string, type: string): number | null {
+  if (type === "CVSS_V2") return new CVSS20(value).BaseScore()
+  if (type === "CVSS_V3" && value.startsWith("CVSS:3.0/")) return new CVSS30(value).BaseScore()
+  if (type === "CVSS_V3" && value.startsWith("CVSS:3.1/")) return new CVSS31(value).BaseScore()
+  if (type === "CVSS_V4" && value.startsWith("CVSS:4.0/")) return cvss4BaseScore(value)
+  return null
+}
+
 /**
  * Calculate vector scores or validate a complete numeric score.
  */
 function parseCVSSScore(scoreString: string, type: string): number | null {
   try {
     const value = scoreString.trim()
-    let score: number
-    if (/^\d+(?:\.\d+)?$/.test(value)) {
-      score = Number(value)
-    } else if (type === "CVSS_V2") {
-      score = new CVSS20(value).BaseScore()
-    } else if (type === "CVSS_V3" && value.startsWith("CVSS:3.0/")) {
-      score = new CVSS30(value).BaseScore()
-    } else if (type === "CVSS_V3" && value.startsWith("CVSS:3.1/")) {
-      score = new CVSS31(value).BaseScore()
-    } else if (type === "CVSS_V4" && value.startsWith("CVSS:4.0/")) {
-      const vector = new CVSS40(value)
-      // Match v2/v3's base-score policy. Validate the full vector first, then
-      // leave threat and environmental metrics at their Not Defined defaults.
-      const base = new CVSS40()
-      for (const metric of ["AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA", "SC", "SI", "SA"]) {
-        base.Set(metric, vector.Get(metric))
-      }
-      score = base.Score()
-    } else {
-      return null
-    }
-
+    const score = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : scoreVector(value, type)
+    if (score === null) return null
     if (Number.isFinite(score) && score >= 0 && score <= 10) return score
 
     logger.debug(`Failed to parse CVSS score`, { type, scoreString })

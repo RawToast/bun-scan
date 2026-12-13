@@ -2,6 +2,8 @@ import { logger } from "@repo/core"
 
 import type { OSVAffected } from "./schema.js"
 
+type OSVRange = NonNullable<OSVAffected["ranges"]>[number]
+
 /**
  * Check if a package version is affected by an OSV vulnerability
  * Handles complex OSV range formats including introduced/fixed/last_affected events
@@ -34,7 +36,7 @@ export function isPackageAffected(pkg: Bun.Security.Package, affected: OSVAffect
  * Check if a version falls within an OSV range
  * Supports SEMVER and other range types
  */
-function isVersionInRange(version: string, range: NonNullable<OSVAffected["ranges"]>[0]): boolean {
+function isVersionInRange(version: string, range: OSVRange): boolean {
   if (!range.events || range.events.length === 0) {
     return false
   }
@@ -48,61 +50,32 @@ function isVersionInRange(version: string, range: NonNullable<OSVAffected["range
   return false
 }
 
-/**
- * Check if version satisfies SEMVER range events
- * Handles OSV's introduced/fixed/last_affected event model
- */
-function isVersionInSemverRange(
-  version: string,
-  range: {
-    events: Array<{
-      introduced?: string
-      fixed?: string
-      last_affected?: string
-    }>
-  },
-): boolean {
+/** Each fixed or last_affected event closes one interval. A final interval can be open. */
+function buildSemverRange(events: OSVRange["events"]): string {
+  const intervals: string[] = []
+  let lower = ""
+  for (const event of events) {
+    if (event.introduced) {
+      if (lower) intervals.push(lower)
+      lower = event.introduced === "0" ? "*" : `>=${event.introduced}`
+    }
+    if (event.fixed) {
+      intervals.push(`${lower} <${event.fixed}`.trimStart())
+      lower = ""
+    }
+    if (event.last_affected) {
+      intervals.push(`${lower} <=${event.last_affected}`.trimStart())
+      lower = ""
+    }
+  }
+  if (lower) intervals.push(lower)
+  return intervals.join(" || ")
+}
+
+function isVersionInSemverRange(version: string, range: OSVRange): boolean {
   try {
-    // Build semver range groups from OSV events
-    const rangeGroups: string[] = []
-    let currentGroup: string[] = []
-
-    for (const event of range.events) {
-      if (event.introduced) {
-        if (currentGroup.length > 0) {
-          rangeGroups.push(currentGroup.join(" "))
-          currentGroup = []
-        }
-
-        if (event.introduced === "0") {
-          currentGroup.push("*")
-        } else {
-          currentGroup.push(`>=${event.introduced}`)
-        }
-      }
-
-      if (event.fixed) {
-        currentGroup.push(`<${event.fixed}`)
-        rangeGroups.push(currentGroup.join(" "))
-        currentGroup = []
-      }
-
-      if (event.last_affected) {
-        currentGroup.push(`<=${event.last_affected}`)
-        rangeGroups.push(currentGroup.join(" "))
-        currentGroup = []
-      }
-    }
-
-    if (currentGroup.length > 0) {
-      rangeGroups.push(currentGroup.join(" "))
-    }
-
-    if (rangeGroups.length === 0) {
-      return false
-    }
-
-    const combinedRange = rangeGroups.join(" || ")
+    const combinedRange = buildSemverRange(range.events)
+    if (!combinedRange) return false
 
     logger.debug(`Checking ${version} against range: ${combinedRange}`)
 

@@ -33,6 +33,9 @@ jobs:
       - name: Lint
         run: bun lint:check
 
+      - name: Fallow
+        run: bun fallow --format github-annotations --fail-on-issues
+
       - name: Type check
         run: bun run compile
 
