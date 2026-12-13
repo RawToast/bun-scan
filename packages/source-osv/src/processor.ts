@@ -1,7 +1,3 @@
-import type { OSVVulnerability } from "./schema.js"
-import type { OSVMatch } from "./client.js"
-import { isPackageAffected } from "./semver.js"
-import { mapSeverityToLevel } from "./severity.js"
 import {
   type IgnoreConfig,
   type SecurityAdvisory,
@@ -10,6 +6,11 @@ import {
   SECURITY,
   logger,
 } from "@repo/core"
+
+import type { OSVMatch } from "./client.js"
+import type { OSVVulnerability } from "./schema.js"
+import { isPackageAffected } from "./semver.js"
+import { mapSeverityToLevel } from "./severity.js"
 
 /** Hostname regex for URL parsing - avoids expensive new URL() calls */
 const HOSTNAME_REGEX = /^https?:\/\/([^/:?#]+)(?::\d+)?(?:[/?#]|$)/

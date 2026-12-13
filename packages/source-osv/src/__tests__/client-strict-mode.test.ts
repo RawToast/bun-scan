@@ -1,6 +1,8 @@
 import { beforeEach, afterEach, describe, expect, test } from "bun:test"
-import { createOSVClient } from "../client.js"
+
 import { fetchInputUrl, resetSleep, setSleep } from "@repo/core"
+
+import { createOSVClient } from "../client.js"
 
 let originalLogLevel: string | undefined
 

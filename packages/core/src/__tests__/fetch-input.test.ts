@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+
 import { fetchInputUrl } from "../fetch-input.js"
 
 describe("fetchInputUrl", () => {

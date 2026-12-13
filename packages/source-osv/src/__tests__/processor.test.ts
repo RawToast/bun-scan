@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test"
+
 import { createVulnerabilityProcessor } from "../processor.js"
 import type { VulnerabilityProcessor } from "../processor.js"
 import type { OSVVulnerability } from "../schema.js"

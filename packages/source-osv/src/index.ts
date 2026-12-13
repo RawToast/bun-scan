@@ -6,6 +6,7 @@ import type {
   SecurityAdvisory,
 } from "@repo/core"
 import { logger } from "@repo/core"
+
 import { createOSVClient } from "./client.js"
 import { createVulnerabilityProcessor } from "./processor.js"
 

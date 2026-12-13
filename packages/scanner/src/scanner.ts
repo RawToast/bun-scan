@@ -1,5 +1,6 @@
 import type { SecurityAdvisory } from "@repo/core"
 import { ENV, loadConfig, logger, CONFIG_DEFAULTS, parseEnvBoolean } from "@repo/core"
+
 import { createSources } from "./sources/factory.js"
 import { createMultiSourceScanner } from "./sources/multi.js"
 

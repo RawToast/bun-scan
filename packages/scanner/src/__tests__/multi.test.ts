@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { createMultiSourceScanner } from "../sources/multi.js"
+
 import type { SecurityAdvisory, VulnerabilitySource } from "@repo/core"
+
+import { createMultiSourceScanner } from "../sources/multi.js"
 
 const makeAdvisory = (
   overrides: Partial<SecurityAdvisory> & { id: string; package: string },

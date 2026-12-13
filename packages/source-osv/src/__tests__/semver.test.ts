@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+
 import type { OSVAffected } from "../schema.js"
 import { isPackageAffected } from "../semver.js"
 

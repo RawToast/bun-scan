@@ -1,6 +1,7 @@
+import { resolve } from "node:path"
+
 // .test-guard.ts
 import { spawnSync } from "bun"
-import { resolve } from "node:path"
 
 const cwd = process.cwd()
 const rootDir = resolve(__dirname)

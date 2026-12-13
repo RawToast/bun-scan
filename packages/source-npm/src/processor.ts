@@ -2,11 +2,12 @@
  * Process npm advisories into Bun security advisories
  */
 
-import type { NpmAdvisory } from "./schema.js"
 import type { IgnoreConfig, CompiledIgnoreConfig, SecurityAdvisory } from "@repo/core"
 import { compileIgnoreConfig, shouldIgnoreVulnerability, logger } from "@repo/core"
-import { mapSeverityToLevel } from "./severity.js"
+
 import { SECURITY } from "./constants.js"
+import type { NpmAdvisory } from "./schema.js"
+import { mapSeverityToLevel } from "./severity.js"
 
 /** Advisory Processor interface */
 export interface AdvisoryProcessor {

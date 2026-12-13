@@ -1,5 +1,7 @@
 import { beforeEach, afterEach, describe, expect, test } from "bun:test"
+
 import { fetchInputUrl } from "@repo/core"
+
 import { createNpmAuditClient } from "../client.js"
 
 const makePackage = (name: string, version: string): Bun.Security.Package => ({

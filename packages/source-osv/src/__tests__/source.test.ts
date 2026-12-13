@@ -1,7 +1,9 @@
 import { beforeEach, afterEach, describe, expect, test } from "bun:test"
+
 import type { VulnerabilitySource } from "@repo/core"
-import { createOSVSource } from "../index.js"
 import { fetchInputUrl, resetSleep, setSleep } from "@repo/core"
+
+import { createOSVSource } from "../index.js"
 
 let originalLogLevel: string | undefined
 

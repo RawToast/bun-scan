@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import * as scannerExports from "../index.js"
+
 import type * as PublishedTypes from "../../types/index.js"
+import * as scannerExports from "../index.js"
 
 // Compile-time checks verifying src/index.ts stays assignable to hand-written types/index.d.ts
 // Generic conditional signatures are required to compare types for exact equality.

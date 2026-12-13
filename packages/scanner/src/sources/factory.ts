@@ -1,6 +1,6 @@
 import type { VulnerabilitySource, SourceType, Config, IgnoreConfig } from "@repo/core"
-import { createOSVSource } from "@repo/source-osv"
 import { createNpmSource } from "@repo/source-npm"
+import { createOSVSource } from "@repo/source-osv"
 
 /**
  * Extract ignore config from full config
