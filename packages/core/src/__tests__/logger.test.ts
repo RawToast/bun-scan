@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test"
+
 import { createLogger, logger } from "../logger.js"
 
 describe("Logger", () => {

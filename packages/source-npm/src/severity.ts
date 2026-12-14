@@ -2,9 +2,10 @@
  * npm severity mapping utilities
  */
 
-import type { NpmSeverity, FatalSeverity } from "./types.js"
-import { SECURITY } from "./constants.js"
 import { logger } from "@repo/core"
+
+import { SECURITY } from "./constants.js"
+import type { NpmSeverity, FatalSeverity } from "./types.js"
 
 /**
  * Map npm audit severity to Bun security advisory level

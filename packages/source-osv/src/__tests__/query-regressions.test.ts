@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { createOSVSource } from "../index.js"
+
 import { createOSVClient } from "../client.js"
+import { createOSVSource } from "../index.js"
 import { createVulnerabilityProcessor } from "../processor.js"
 import { OSVBatchQuerySchema, OSVQuerySchema } from "../schema.js"
 import type { OSVQuery, OSVVulnerability } from "../schema.js"

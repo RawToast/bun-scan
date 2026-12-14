@@ -1,9 +1,11 @@
 import { beforeEach, afterEach, describe, expect, test } from "bun:test"
+
 import type { VulnerabilitySource } from "@repo/core"
-import { createNpmSource } from "../index.js"
-import { NpmAuditResponseSchema } from "../schema.js"
-import { createAdvisoryProcessor } from "../processor.js"
 import { fetchInputUrl, resetSleep, setSleep } from "@repo/core"
+
+import { createNpmSource } from "../index.js"
+import { createAdvisoryProcessor } from "../processor.js"
+import { NpmAuditResponseSchema } from "../schema.js"
 
 // Helper to create a proper Bun.Security.Package
 const makePackage = (name: string, version: string): Bun.Security.Package => ({

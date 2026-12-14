@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 import { describe, expect, test } from "bun:test"
+
 import type { Infer, Schema } from "../index.js"
 import {
   any,

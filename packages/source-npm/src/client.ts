@@ -3,9 +3,6 @@
  * Handles communication with npm registry's bulk advisory endpoint
  */
 
-import type { NpmAdvisory, NpmAuditRequest } from "./schema.js"
-import { NpmAuditResponseSchema } from "./schema.js"
-import { NPM_AUDIT_API, HTTP } from "./constants.js"
 import type { NpmConfig } from "@repo/core"
 import {
   CONFIG_DEFAULTS,
@@ -14,6 +11,10 @@ import {
   mapSettledWithConcurrency,
   withRetry,
 } from "@repo/core"
+
+import { NPM_AUDIT_API, HTTP } from "./constants.js"
+import type { NpmAdvisory, NpmAuditRequest } from "./schema.js"
+import { NpmAuditResponseSchema } from "./schema.js"
 
 /** npm Audit Client interface */
 export interface NpmAuditClient {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+
 import { mapSettledWithConcurrency } from "../concurrency.js"
 
 describe("mapSettledWithConcurrency", () => {

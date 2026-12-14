@@ -2,9 +2,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, te
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+
 import { logger, resetSleep, setSleep } from "@repo/core"
 import { OSVBatchQuerySchema, OSVQuerySchema } from "@repo/source-osv"
 import type { OSVQuery, OSVVulnerability } from "@repo/source-osv"
+
 import { scanner } from ".."
 
 const ENV_VAR = "BUN_SCAN_FAIL_ON_SCANNER_ERROR"

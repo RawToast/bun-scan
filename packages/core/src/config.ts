@@ -11,9 +11,10 @@ import {
   string,
   ValidationError,
 } from "@repo/validate"
-import { DEFAULT_SOURCE } from "./types.js"
-import { logger } from "./logger.js"
+
 import { ENV, OSV_API } from "./constants.js"
+import { logger } from "./logger.js"
+import { DEFAULT_SOURCE } from "./types.js"
 
 /**
  * Default configuration values

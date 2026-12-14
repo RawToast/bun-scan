@@ -1,5 +1,6 @@
-import { object, optional, record, string } from "@repo/validate"
 import { logger } from "@repo/core"
+import { object, optional, record, string } from "@repo/validate"
+
 import { scanner } from "./scanner.js"
 
 /**

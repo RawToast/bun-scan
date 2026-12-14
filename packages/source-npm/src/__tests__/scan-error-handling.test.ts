@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+
 import { logger } from "@repo/core"
+
 import * as clientModule from "../client.js"
 import { createNpmSource } from "../index.js"
 

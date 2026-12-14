@@ -34,18 +34,16 @@ bun test --watch                       # Watch mode
 ### Imports
 
 ```typescript
-// Type-only imports MUST use 'import type'
-import type { OSVQuery, OSVVulnerability } from "./schema.js"
-
-// Value imports separate
-import { OSVResponseSchema } from "./schema.js"
+// External deps first, then internal
+import { object, string } from "@repo/validate"
 
 // Always .js extension (even for .ts files)
 import { logger } from "./logger.js"
-
-// External deps first, then internal
-import { object, string } from "@repo/validate"
 import { logger } from "./logger.js"
+// Type-only imports MUST use 'import type'
+import type { OSVQuery, OSVVulnerability } from "./schema.js"
+// Value imports separate
+import { OSVResponseSchema } from "./schema.js"
 ```
 
 ### Naming

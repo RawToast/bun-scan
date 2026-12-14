@@ -11,6 +11,7 @@ import type {
   SecurityAdvisory,
 } from "@repo/core"
 import { logger } from "@repo/core"
+
 import { createNpmAuditClient } from "./client.js"
 import { createAdvisoryProcessor } from "./processor.js"
 

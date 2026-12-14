@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { mapSeverityToLevel } from "../severity.js"
+
 import type { OSVVulnerability } from "../schema.js"
+import { mapSeverityToLevel } from "../severity.js"
 
 describe("mapSeverityToLevel", () => {
   describe("database_specific.severity", () => {
