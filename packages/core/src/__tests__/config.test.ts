@@ -416,14 +416,12 @@ describe("TOCTOU race condition handling in strict mode", () => {
 
     try {
       await expect(loadConfig()).rejects.toThrow("failed to load config file")
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Failed to read config file .bun-scan.json"),
+      )
     } finally {
       Bun.file = originalBunFileFn
+      consoleErrorSpy.mockRestore()
     }
-
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
-      expect.stringContaining("Failed to read config file .bun-scan.json"),
-    )
-
-    consoleErrorSpy.mockRestore()
   })
 })
