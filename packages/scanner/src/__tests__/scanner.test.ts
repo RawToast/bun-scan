@@ -332,7 +332,7 @@ describe("Scanner", () => {
       expect(result).toEqual([])
     })
 
-    test("does not throw on query errors in lenient mode", () => {
+    test("does not throw on query errors in lenient mode", async () => {
       const packages: Bun.Security.Package[] = [
         {
           name: "any-package",
@@ -342,7 +342,7 @@ describe("Scanner", () => {
         },
       ]
 
-      expect(scanner.scan({ packages })).resolves.toEqual([])
+      await expect(scanner.scan({ packages })).resolves.toEqual([])
     })
   })
 
@@ -492,7 +492,7 @@ describe("Scanner", () => {
         },
       ]
 
-      expect(scanner.scan({ packages })).rejects.toThrow()
+      await expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
 
     test("re-throws scanner errors when env var is set", async () => {
@@ -514,7 +514,7 @@ describe("Scanner", () => {
         },
       ]
 
-      expect(scanner.scan({ packages })).rejects.toThrow()
+      await expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
 
     test("does not throw when failOnScannerError is false (default)", async () => {
@@ -552,7 +552,7 @@ describe("Scanner", () => {
         },
       ]
 
-      expect(scanner.scan({ packages })).rejects.toThrow(/failed to load config/)
+      await expect(scanner.scan({ packages })).rejects.toThrow(/failed to load config/)
     })
 
     test("env var overrides config file when they disagree (config=false, env=true)", async () => {
@@ -579,7 +579,7 @@ describe("Scanner", () => {
       ]
 
       // Env wins: scanner should throw because env=true overrides config=false
-      expect(scanner.scan({ packages })).rejects.toThrow()
+      await expect(scanner.scan({ packages })).rejects.toThrow()
     }, 5000)
   })
 })

@@ -168,7 +168,7 @@ describe("OSV query regressions", () => {
             pkg("a"),
             pkg("b"),
           ])
-          if (strict) expect(scan).rejects.toThrow("400")
+          if (strict) await expect(scan).rejects.toThrow("400")
           else
             expect((await scan).map((a) => `${a.package}:${a.id}`).toSorted()).toEqual([
               "a:first",
@@ -183,8 +183,8 @@ describe("OSV query regressions", () => {
   test("rejects a truncated batch response in strict mode", async () => {
     await withServer(
       () => Response.json({ results: [{}] }),
-      (apiBaseUrl) => {
-        expect(
+      async (apiBaseUrl) => {
+        await expect(
           createOSVSource({ osv: { apiBaseUrl }, failOnScannerError: true }).scan([
             pkg("a"),
             pkg("b"),
@@ -205,8 +205,8 @@ describe("OSV query regressions", () => {
             requests === 1 ? [{ next_page_token: "same" }, {}] : [{ next_page_token: "same" }],
         })
       },
-      (apiBaseUrl) => {
-        expect(
+      async (apiBaseUrl) => {
+        await expect(
           createOSVSource({ osv: { apiBaseUrl }, failOnScannerError: true }).scan([
             pkg("a"),
             pkg("b"),
@@ -272,7 +272,7 @@ describe("OSV query regressions", () => {
             pkg("a"),
             pkg("b"),
           ])
-          if (strict) expect(scan).rejects.toThrow("400")
+          if (strict) await expect(scan).rejects.toThrow("400")
           else expect((await scan).map((a) => `${a.package}:${a.id}`)).toEqual(["a:good"])
         },
       )

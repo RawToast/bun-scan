@@ -30,7 +30,7 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on batch query failure when failOnScannerError is true", () => {
+  test("rethrows on batch query failure when failOnScannerError is true", async () => {
     const client = createOSVClient({
       failOnScannerError: true,
     })
@@ -54,7 +54,9 @@ describe("OSVClient strict mode behavior", () => {
         makePackage("pkg-c", "3.0.0"),
       ]
 
-      expect(client.queryMatches(packages)).rejects.toThrow("Network error during batch query")
+      await expect(client.queryMatches(packages)).rejects.toThrow(
+        "Network error during batch query",
+      )
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -89,7 +91,7 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on individual query failure when failOnScannerError is true (disableBatch: true)", () => {
+  test("rethrows on individual query failure when failOnScannerError is true (disableBatch: true)", async () => {
     // Create client with batch disabled so it uses individual queries (querySinglePackage path)
     const client = createOSVClient({
       failOnScannerError: true,
@@ -114,7 +116,9 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0")]
 
       // Should throw because strict mode is enabled
-      expect(client.queryMatches(packages)).rejects.toThrow("Network error during individual query")
+      await expect(client.queryMatches(packages)).rejects.toThrow(
+        "Network error during individual query",
+      )
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -162,7 +166,7 @@ describe("OSVClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on vulnerability detail fetch failure when failOnScannerError is true", () => {
+  test("rethrows on vulnerability detail fetch failure when failOnScannerError is true", async () => {
     const client = createOSVClient({
       failOnScannerError: true,
     })
@@ -199,7 +203,9 @@ describe("OSVClient strict mode behavior", () => {
       const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
       // Should throw in strict mode
-      expect(client.queryMatches(packages)).rejects.toThrow("Failed to fetch vulnerability details")
+      await expect(client.queryMatches(packages)).rejects.toThrow(
+        "Failed to fetch vulnerability details",
+      )
     } finally {
       globalThis.fetch = originalFetch
     }

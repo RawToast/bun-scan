@@ -62,7 +62,7 @@ describe("Retry Logic", () => {
       expect(attempts).toBe(2)
     })
 
-    test("fails after max attempts exhausted", () => {
+    test("fails after max attempts exhausted", async () => {
       let attempts = 0
 
       const operation = (): Promise<string> => {
@@ -75,7 +75,7 @@ describe("Retry Logic", () => {
         delayMs: 10,
       }
 
-      expect(withRetry(operation, "test operation", config)).rejects.toThrow("Always fails")
+      await expect(withRetry(operation, "test operation", config)).rejects.toThrow("Always fails")
 
       expect(attempts).toBe(2)
     })
@@ -173,7 +173,7 @@ describe("Retry Logic", () => {
   })
 
   describe("shouldRetry Callback", () => {
-    test("stops retrying when shouldRetry returns false", () => {
+    test("stops retrying when shouldRetry returns false", async () => {
       let attempts = 0
 
       const operation = (): Promise<string> => {
@@ -189,7 +189,7 @@ describe("Retry Logic", () => {
         },
       }
 
-      expect(withRetry(operation, "test operation", config)).rejects.toThrow("HTTP 400")
+      await expect(withRetry(operation, "test operation", config)).rejects.toThrow("HTTP 400")
 
       // Should fail on first attempt without retry
       expect(attempts).toBe(1)

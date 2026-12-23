@@ -397,9 +397,9 @@ describe("NpmSource discriminator regression tests", () => {
     const source = createNpmSource({ failOnScannerError: true })
     const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
-    await withMockedBulkFetch({ error: "Network error during bulk query" }, () => {
+    await withMockedBulkFetch({ error: "Network error during bulk query" }, async () => {
       // Should throw because failOnScannerError was correctly passed through via discriminator
-      expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
+      await expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
     })
   })
 
@@ -418,9 +418,9 @@ describe("NpmSource discriminator regression tests", () => {
     const source = createNpmSource({ failOnScannerError: true, npm: { timeoutMs: 30000 } })
     const packages = [makePackage("pkg-a", "1.0.0")]
 
-    await withMockedBulkFetch({ error: "Network error during bulk query" }, () => {
+    await withMockedBulkFetch({ error: "Network error during bulk query" }, async () => {
       // Should throw because failOnScannerError was correctly passed through
-      expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
+      await expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
     })
   })
 
@@ -510,8 +510,8 @@ describe("NpmSource discriminator regression tests", () => {
     const packages = [makePackage("pkg-a", "0.5.0")]
 
     // Should throw even with ignore config present
-    await withMockedBulkFetch({ error: "Network error during bulk query" }, () => {
-      expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
+    await withMockedBulkFetch({ error: "Network error during bulk query" }, async () => {
+      await expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
     })
   })
 
@@ -523,8 +523,8 @@ describe("NpmSource discriminator regression tests", () => {
     const packages = [makePackage("pkg-a", "0.5.0")]
 
     // Should throw even with packages config present
-    await withMockedBulkFetch({ error: "Network error during bulk query" }, () => {
-      expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
+    await withMockedBulkFetch({ error: "Network error during bulk query" }, async () => {
+      await expect(source.scan(packages)).rejects.toThrow("Network error during bulk query")
     })
   })
 })
