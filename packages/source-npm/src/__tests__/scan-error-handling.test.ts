@@ -86,7 +86,7 @@ describe("NpmSource scan error handling", () => {
     }
   })
 
-  test("rethrows when failOnScannerError is true", () => {
+  test("rethrows when failOnScannerError is true", async () => {
     const clientSpy = spyOn(clientModule, "createNpmAuditClient").mockReturnValue({
       queryVulnerabilities: () =>
         Promise.reject(new Error("npm registry returned 503: Service Unavailable")),
@@ -95,7 +95,7 @@ describe("NpmSource scan error handling", () => {
 
     try {
       const source = createNpmSource({ failOnScannerError: true })
-      expect(source.scan([makePackage("left-pad", "1.0.0")])).rejects.toThrow(
+      await expect(source.scan([makePackage("left-pad", "1.0.0")])).rejects.toThrow(
         "npm registry returned 503: Service Unavailable",
       )
 

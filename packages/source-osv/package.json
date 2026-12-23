@@ -17,8 +17,8 @@
     "@repo/validate": "workspace:*"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5",
-    "bun-types": "1.4.5",
+    "@types/bun": "1.5.0",
+    "bun-types": "1.5.0",
     "tsrs": "7.1.0-rc.4"
   }
 }

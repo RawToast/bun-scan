@@ -27,7 +27,7 @@ describe("NpmAuditClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on batch query failure when failOnScannerError is true", () => {
+  test("rethrows on batch query failure when failOnScannerError is true", async () => {
     const client = createNpmAuditClient({
       failOnScannerError: true,
     })
@@ -51,7 +51,7 @@ describe("NpmAuditClient strict mode behavior", () => {
         makePackage("pkg-c", "3.0.0"),
       ]
 
-      expect(client.queryVulnerabilities(packages)).rejects.toThrow(
+      await expect(client.queryVulnerabilities(packages)).rejects.toThrow(
         "Network error during bulk query",
       )
     } finally {
@@ -95,7 +95,7 @@ describe("NpmAuditClient strict mode behavior", () => {
     }
   })
 
-  test("rethrows on batch query failure when failOnScannerError is true (batched path)", () => {
+  test("rethrows on batch query failure when failOnScannerError is true (batched path)", async () => {
     const client = createNpmAuditClient({
       failOnScannerError: true,
     })
@@ -116,7 +116,7 @@ describe("NpmAuditClient strict mode behavior", () => {
       // Use 1001+ packages to trigger queryInBatches() (batch threshold is 1000)
       const packages = Array.from({ length: 1001 }, (_, i) => makePackage(`pkg-${i}`, "1.0.0"))
 
-      expect(client.queryVulnerabilities(packages)).rejects.toThrow(
+      await expect(client.queryVulnerabilities(packages)).rejects.toThrow(
         "Network error during bulk query",
       )
     } finally {

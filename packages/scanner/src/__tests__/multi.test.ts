@@ -150,7 +150,7 @@ describe("MultiSourceScanner", () => {
     expect(results).toHaveLength(1)
   })
 
-  test("throws on sync-throwing source when failOnScannerError is true", () => {
+  test("throws on sync-throwing source when failOnScannerError is true", async () => {
     const syncThrowSource: VulnerabilitySource = {
       name: "sync-fail",
       // Note: NOT async - this is a synchronous throw
@@ -163,11 +163,11 @@ describe("MultiSourceScanner", () => {
       failOnScannerError: true,
     })
 
-    expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
+    await expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
   })
 
   describe("failOnScannerError behavior", () => {
-    test("throws when any source fails and failOnScannerError is true", () => {
+    test("throws when any source fails and failOnScannerError is true", async () => {
       const failingSource: VulnerabilitySource = {
         name: "failing",
         scan() {
@@ -186,7 +186,7 @@ describe("MultiSourceScanner", () => {
         failOnScannerError: true,
       })
 
-      expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
+      await expect(scanner.scan([makePackage("pkg", "1.0.0")])).rejects.toThrow()
     })
 
     test("throws with descriptive error when all sources fail", async () => {

@@ -59,7 +59,7 @@ describe("OSVSource discriminator regression tests", () => {
     }
   })
 
-  test("createOSVSource({ failOnScannerError: true }) throws on batch query failure", () => {
+  test("createOSVSource({ failOnScannerError: true }) throws on batch query failure", async () => {
     const source = createOSVSource({ failOnScannerError: true })
 
     // Mock fetch to throw for batch queries
@@ -78,7 +78,7 @@ describe("OSVSource discriminator regression tests", () => {
       const packages = [makePackage("pkg-a", "1.0.0"), makePackage("pkg-b", "2.0.0")]
 
       // Should throw because failOnScannerError was correctly passed through via discriminator
-      expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
+      await expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -110,7 +110,7 @@ describe("OSVSource discriminator regression tests", () => {
     }
   })
 
-  test("createOSVSource({ failOnScannerError: true, osv: { disableBatch: true } }) throws on individual query failure", () => {
+  test("createOSVSource({ failOnScannerError: true, osv: { disableBatch: true } }) throws on individual query failure", async () => {
     const source = createOSVSource({ failOnScannerError: true, osv: { disableBatch: true } })
 
     // Mock fetch to throw for individual queries
@@ -130,7 +130,7 @@ describe("OSVSource discriminator regression tests", () => {
       const packages = [makePackage("pkg-a", "1.0.0")]
 
       // Should throw because failOnScannerError was correctly passed through
-      expect(source.scan(packages)).rejects.toThrow("Network error during individual query")
+      await expect(source.scan(packages)).rejects.toThrow("Network error during individual query")
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -305,7 +305,7 @@ describe("OSVSource discriminator regression tests", () => {
   })
 
   // Failure-path regression tests: verify failOnScannerError survives in mixed calls
-  test("mixed legacy ignore array with failOnScannerError rejects on failure", () => {
+  test("mixed legacy ignore array with failOnScannerError rejects on failure", async () => {
     const source = createOSVSource({ ignore: ["CVE-2024-1234"], failOnScannerError: true })
     const packages = [makePackage("pkg-a", "0.5.0")]
 
@@ -326,13 +326,13 @@ describe("OSVSource discriminator regression tests", () => {
 
     try {
       // Should throw even with ignore config present
-      expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
+      await expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
     } finally {
       globalThis.fetch = originalFetch
     }
   })
 
-  test("mixed legacy packages config with failOnScannerError rejects on failure", () => {
+  test("mixed legacy packages config with failOnScannerError rejects on failure", async () => {
     const source = createOSVSource({
       packages: { "pkg-a": { vulnerabilities: ["CVE-2024-5678"] } },
       failOnScannerError: true,
@@ -356,7 +356,7 @@ describe("OSVSource discriminator regression tests", () => {
 
     try {
       // Should throw even with packages config present
-      expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
+      await expect(source.scan(packages)).rejects.toThrow("Network error during batch query")
     } finally {
       globalThis.fetch = originalFetch
     }

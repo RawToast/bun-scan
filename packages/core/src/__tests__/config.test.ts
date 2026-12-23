@@ -164,13 +164,13 @@ describe("Config", () => {
       await writeConfigFile({ source: "both" }, ".bun-scan.config.json")
       expect((await loadConfig()).source).toBe("both")
       Bun.env[ENV_VAR] = "true"
-      expect(loadConfig()).rejects.toThrow("failed to load config file .bun-scan.json")
+      await expect(loadConfig()).rejects.toThrow("failed to load config file .bun-scan.json")
     })
 
     test("throws on malformed config when env var is true", async () => {
       await Bun.write(".bun-scan.json", "{ invalid json")
       Bun.env[ENV_VAR] = "true"
-      expect(loadConfig()).rejects.toThrow()
+      await expect(loadConfig()).rejects.toThrow()
     })
 
     test("does not throw on malformed config when env var is not set", async () => {
@@ -392,7 +392,7 @@ describe("TOCTOU race condition handling in strict mode", () => {
     expect(config.failOnScannerError).toBe(true)
   })
 
-  test("logs and throws on non-ENOENT read failures in strict mode", () => {
+  test("logs and throws on non-ENOENT read failures in strict mode", async () => {
     Bun.env[ENV_VAR] = "true"
 
     const consoleErrorSpy = spyOn(console, "error").mockImplementation(() => {})
@@ -415,7 +415,7 @@ describe("TOCTOU race condition handling in strict mode", () => {
     }
 
     try {
-      expect(loadConfig()).rejects.toThrow("failed to load config file")
+      await expect(loadConfig()).rejects.toThrow("failed to load config file")
     } finally {
       Bun.file = originalBunFileFn
     }
