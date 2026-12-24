@@ -39,6 +39,7 @@
         "bun-scan": "./dist/cli.js",
       },
       "devDependencies": {
+        "@anomaly/tear": "0.4.0",
         "@repo/core": "workspace:*",
         "@repo/source-npm": "workspace:*",
         "@repo/source-osv": "workspace:*",

@@ -82,49 +82,62 @@ function isHigherSeverity(a: SecurityAdvisory["level"], b: SecurityAdvisory["lev
   return (priority[a] ?? 0) > (priority[b] ?? 0)
 }
 
+interface AdvisoryGroup {
+  winner: SecurityAdvisory
+  keys: Set<string>
+}
+
+function advisoryKeys(advisory: SecurityAdvisory): string[] {
+  return [advisory.id, ...advisory.aliases].map((id) => `${advisory.package}:${id}`)
+}
+
+function pickHigherSeverity(a: SecurityAdvisory, b: SecurityAdvisory): SecurityAdvisory {
+  return isHigherSeverity(b.level, a.level) ? b : a
+}
+
+function mergeIntoGroup(target: AdvisoryGroup, source: AdvisoryGroup): void {
+  target.winner = pickHigherSeverity(target.winner, source.winner)
+  for (const key of source.keys) {
+    target.keys.add(key)
+  }
+}
+
+function collectMatchingGroups(
+  keys: readonly string[],
+  keyToGroup: ReadonlyMap<string, AdvisoryGroup>,
+): AdvisoryGroup[] {
+  const seen = new Set<AdvisoryGroup>()
+  for (const key of keys) {
+    const existing = keyToGroup.get(key)
+    if (existing) seen.add(existing)
+  }
+  return [...seen]
+}
+
 /**
  * Deduplicate advisories by package + any overlapping id/alias
  * When duplicates exist, keep the one with highest severity (fatal > warn)
  */
 function deduplicateAdvisories(advisories: SecurityAdvisory[]): SecurityAdvisory[] {
-  // Map from key -> advisory, where key is "package:id" for any id/alias
-  const map = new Map<string, SecurityAdvisory>()
+  const keyToGroup = new Map<string, AdvisoryGroup>()
 
   for (const advisory of advisories) {
-    const currentIds = new Set([advisory.id, ...advisory.aliases])
-    const packageKey = advisory.package
+    const keys = advisoryKeys(advisory)
+    const [merged, ...rest] = collectMatchingGroups(keys, keyToGroup)
+    const group = merged ?? { winner: advisory, keys: new Set<string>() }
 
-    // Find if any existing entry shares an id/alias with this advisory
-    let existingKey: string | null = null
-    for (const id of currentIds) {
-      const key = `${packageKey}:${id}`
-      if (map.has(key)) {
-        existingKey = key
-        break
-      }
+    for (const other of rest) {
+      mergeIntoGroup(group, other)
     }
+    group.winner = pickHigherSeverity(group.winner, advisory)
 
-    if (!existingKey) {
-      // No existing entry - add all id/alias keys pointing to this advisory
-      for (const id of currentIds) {
-        map.set(`${packageKey}:${id}`, advisory)
-      }
-      continue
+    for (const key of keys) {
+      group.keys.add(key)
     }
-
-    // Existing entry found - keep the one with higher severity
-    const existing = map.get(existingKey)!
-    const winner = isHigherSeverity(advisory.level, existing.level) ? advisory : existing
-
-    // Merge all IDs from both advisories and update all keys to point to winner
-    const existingIds = new Set([existing.id, ...existing.aliases])
-    const mergedIds = new Set([...currentIds, ...existingIds])
-
-    for (const id of mergedIds) {
-      map.set(`${packageKey}:${id}`, winner)
+    for (const key of group.keys) {
+      keyToGroup.set(key, group)
     }
   }
 
-  // De-dupe map values (multiple keys point at same object)
-  return Array.from(new Set(map.values()))
+  return Array.from(new Set(keyToGroup.values()), (group) => group.winner)
 }
