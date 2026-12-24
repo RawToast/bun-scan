@@ -50,3 +50,4 @@ coverage/
 .worktrees/
 worktrees/
 .fallow/
+.tear-failures/

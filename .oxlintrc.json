@@ -33,5 +33,13 @@
   "globals": {
     "Bun": "readonly"
   },
+  "overrides": [
+    {
+      "files": ["packages/core/src/__tests__/concurrency.pbt.test.ts"],
+      "rules": {
+        "eslint/no-await-in-loop": "off"
+      }
+    }
+  ],
   "ignorePatterns": []
 }
