@@ -51,12 +51,12 @@
     "lefthook": "2.3.2",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
-    "tsrs": "7.1.0-rc.4",
+    "tsrs": "7.1.0",
     "turbo": "2.11.14"
   },
   "optionalDependencies": {
-    "@tsrs/darwin-arm64": "7.1.0-rc.4",
-    "@tsrs/linux-x64-gnu": "7.1.0-rc.4"
+    "@tsrs/darwin-arm64": "7.1.0",
+    "@tsrs/linux-x64-gnu": "7.1.0"
   },
   "engines": {
     "bun": ">=1.0.0"
