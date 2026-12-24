@@ -23,8 +23,8 @@ interface PackageSpec {
 
 type NpmFault =
   | { kind: "none" }
-  | { kind: "transient500"; count: number }
-  | { kind: "http400" }
+  | { kind: "transient"; status: 408 | 429 | 500; count: number }
+  | { kind: "http4xx"; status: 400 | 401 | 403 | 404 | 422 }
   | { kind: "malformedJson" }
 
 function makePackage(spec: PackageSpec): Bun.Security.Package {
@@ -67,10 +67,14 @@ const packageSpecGen = gen.record({
 
 const npmFaultGen = gen.oneOf(
   gen.constant<NpmFault>({ kind: "none" }),
-  gen.constant<NpmFault>({ kind: "http400" }),
+  gen.record({
+    kind: gen.constant("http4xx" as const),
+    status: gen.constantFrom<400 | 401 | 403 | 404 | 422>(400, 401, 403, 404, 422),
+  }),
   gen.constant<NpmFault>({ kind: "malformedJson" }),
   gen.record({
-    kind: gen.constant("transient500" as const),
+    kind: gen.constant("transient" as const),
+    status: gen.constantFrom<408 | 429 | 500>(408, 429, 500),
     count: gen.int({ min: 1, max: 4 }),
   }),
 )
@@ -101,17 +105,17 @@ const fuzzedPayloadGen = gen.recursive<unknown>(
 
 function buildFaultResponse(fault: NpmFault, attempt: number): Response | null {
   if (fault.kind === "none") return null
-  if (fault.kind === "http400") return new Response("bad request", { status: 400 })
+  if (fault.kind === "http4xx") return new Response("client error", { status: fault.status })
   if (fault.kind === "malformedJson") return new Response("{not-json", { status: 200 })
-  if (fault.kind === "transient500" && attempt <= fault.count) {
-    return new Response("server error", { status: 500 })
+  if (fault.kind === "transient" && attempt <= fault.count) {
+    return new Response("transient error", { status: fault.status })
   }
   return null
 }
 
 function isNpmFaultUnrecoverable(fault: NpmFault): boolean {
   if (fault.kind === "none") return false
-  if (fault.kind === "transient500") return fault.count > NPM_AUDIT_API.MAX_RETRY_ATTEMPTS
+  if (fault.kind === "transient") return fault.count > NPM_AUDIT_API.MAX_RETRY_ATTEMPTS
   return true
 }
 
@@ -185,8 +189,8 @@ async function verifyNpmBulkClient(
       }
     }
 
-    if (fault.kind === "http400") {
-      // 400 Bad Request should fail fast on the first attempt instead of retrying
+    if (fault.kind === "http4xx") {
+      // Non-retryable 4xx client errors (400/401/403/404/422) must fail fast on attempt 1
       expect(attempts).toBe(1)
     }
   } finally {
@@ -220,12 +224,12 @@ describe("@repo/source-npm property tests", () => {
   )
 
   propTest(
-    "AdvisoryProcessor never emits duplicate (id, package) advisories across multiple versions",
+    "AdvisoryProcessor emits each affected (id, package) advisory exactly once and omits unaffected packages",
     { maxRuns: 200 },
     property(
       gen.array(
         gen.record({
-          name: gen.constantFrom("alpha", "beta"),
+          name: gen.constantFrom("alpha", "beta", "gamma"),
           version: gen.constantFrom("1.0.0", "1.5.0", "2.0.0", "3.0.0"),
         }),
         { minLength: 1, maxLength: 8 },
@@ -238,8 +242,17 @@ describe("@repo/source-npm property tests", () => {
           makeNpmAdvisory(102, "beta", severity),
         ]
         const result = createAdvisoryProcessor({}).processAdvisories(advisories, packages)
-        const keys = result.map((adv) => `${adv.id}:${adv.package}`)
-        expect(new Set(keys).size).toBe(keys.length)
+        const actualKeys = result.map((adv) => `${adv.id}:${adv.package}`).toSorted()
+
+        const expectedKeys: string[] = []
+        if (specs.some((spec) => spec.name === "alpha" && spec.version !== "3.0.0")) {
+          expectedKeys.push("101:alpha")
+        }
+        if (specs.some((spec) => spec.name === "beta" && spec.version !== "3.0.0")) {
+          expectedKeys.push("102:beta")
+        }
+
+        expect(actualKeys).toEqual(expectedKeys)
       },
     ),
   )
