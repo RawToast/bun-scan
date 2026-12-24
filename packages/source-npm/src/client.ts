@@ -6,6 +6,7 @@
 import type { NpmConfig } from "@repo/core"
 import {
   CONFIG_DEFAULTS,
+  DEFAULT_RETRY_CONFIG,
   PERFORMANCE,
   logger,
   mapSettledWithConcurrency,
@@ -76,6 +77,7 @@ export function createNpmAuditClient(options: CreateNpmAuditClientOptions = {}):
       {
         maxAttempts: NPM_AUDIT_API.MAX_RETRY_ATTEMPTS + 1,
         delayMs: NPM_AUDIT_API.RETRY_DELAY_MS,
+        shouldRetry: DEFAULT_RETRY_CONFIG.shouldRetry,
       },
     )
 
@@ -232,17 +234,18 @@ function deduplicatePackages(packages: Bun.Security.Package[]): Bun.Security.Pac
  * Groups packages by name and collects their versions
  */
 function buildRequestPayload(packages: Bun.Security.Package[]): NpmAuditRequest {
-  const payload: NpmAuditRequest = {}
+  const byName = new Map<string, string[]>()
 
   for (const pkg of packages) {
-    if (!payload[pkg.name]) {
-      payload[pkg.name] = []
+    let versions = byName.get(pkg.name)
+    if (!versions) {
+      versions = []
+      byName.set(pkg.name, versions)
     }
-    const versions = payload[pkg.name]
-    if (versions && !versions.includes(pkg.version)) {
+    if (!versions.includes(pkg.version)) {
       versions.push(pkg.version)
     }
   }
 
-  return payload
+  return Object.fromEntries(byName)
 }

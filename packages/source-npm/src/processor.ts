@@ -50,7 +50,8 @@ export function createAdvisoryProcessor(ignoreConfig: IgnoreConfig = {}): Adviso
         continue
       }
 
-      const pairKey = `${advisory.id}:${pkg.name}@${pkg.version}`
+      // Bun reports by package name; deduplicate advisories across multiple versions of the same package.
+      const pairKey = `${advisory.id}:${pkg.name}`
 
       // Avoid duplicate advisories for same advisory+package
       if (processedPairs.has(pairKey)) {
