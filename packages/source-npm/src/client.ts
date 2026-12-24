@@ -16,6 +16,17 @@ import { NPM_AUDIT_API, HTTP } from "./constants.js"
 import type { NpmAdvisory, NpmAuditRequest } from "./schema.js"
 import { NpmAuditResponseSchema } from "./schema.js"
 
+const NPM_HTTP_STATUS_REGEX = /^npm registry returned (\d{3}):/
+
+/** Retry transient errors (5xx, 408, 429, network); fail fast on other 4xx client errors. */
+function shouldRetryNpmError(error: Error): boolean {
+  const match = NPM_HTTP_STATUS_REGEX.exec(error.message)
+  if (!match) return true
+  const status = Number(match[1])
+  if (status === 408 || status === 429) return true
+  return status < 400 || status >= 500
+}
+
 /** npm Audit Client interface */
 export interface NpmAuditClient {
   queryVulnerabilities(packages: Bun.Security.Package[]): Promise<NpmAdvisory[]>
@@ -76,6 +87,7 @@ export function createNpmAuditClient(options: CreateNpmAuditClientOptions = {}):
       {
         maxAttempts: NPM_AUDIT_API.MAX_RETRY_ATTEMPTS + 1,
         delayMs: NPM_AUDIT_API.RETRY_DELAY_MS,
+        shouldRetry: shouldRetryNpmError,
       },
     )
 
@@ -232,17 +244,18 @@ function deduplicatePackages(packages: Bun.Security.Package[]): Bun.Security.Pac
  * Groups packages by name and collects their versions
  */
 function buildRequestPayload(packages: Bun.Security.Package[]): NpmAuditRequest {
-  const payload: NpmAuditRequest = {}
+  const byName = new Map<string, string[]>()
 
   for (const pkg of packages) {
-    if (!payload[pkg.name]) {
-      payload[pkg.name] = []
+    let versions = byName.get(pkg.name)
+    if (!versions) {
+      versions = []
+      byName.set(pkg.name, versions)
     }
-    const versions = payload[pkg.name]
-    if (versions && !versions.includes(pkg.version)) {
+    if (!versions.includes(pkg.version)) {
       versions.push(pkg.version)
     }
   }
 
-  return payload
+  return Object.fromEntries(byName)
 }
