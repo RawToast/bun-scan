@@ -293,24 +293,26 @@ function logConfigStats(config: Config): void {
   }
 }
 
-const ISO_DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/
+const ISO_EXPIRY_DATE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/
 
 function parseExpiryTimestamp(until: string): number | null {
   const trimmed = until.trim()
-  const match = ISO_DATE_PREFIX.exec(trimmed)
-  if (match) {
-    const year = Number(match[1])
-    const month = Number(match[2])
-    const day = Number(match[3])
-    const calendarDate = new Date(Date.UTC(year, month - 1, day))
-    if (
-      calendarDate.getUTCFullYear() !== year ||
-      calendarDate.getUTCMonth() + 1 !== month ||
-      calendarDate.getUTCDate() !== day
-    ) {
-      return null
-    }
+  const match = ISO_EXPIRY_DATE.exec(trimmed)
+  if (!match) return null
+
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const calendarDate = new Date(Date.UTC(year, month - 1, day))
+  if (
+    calendarDate.getUTCFullYear() !== year ||
+    calendarDate.getUTCMonth() + 1 !== month ||
+    calendarDate.getUTCDate() !== day
+  ) {
+    return null
   }
+
   const timestamp = new Date(trimmed).getTime()
   return Number.isFinite(timestamp) ? timestamp : null
 }

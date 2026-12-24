@@ -28,21 +28,28 @@ const trickyTimeoutStrings = gen.oneOf(
 const dateUntilGen = gen.oneOf(
   gen.constant(undefined),
   gen.constant("2020-01-01T00:00:00Z"),
+  gen.constant("2099-01-01"),
   gen.constant("2099-01-01T00:00:00Z"),
+  gen.constant("2099-01-01T12:30:00+09:00"),
   gen.constant("2099-02-31"),
   gen.constant("2099-02-29"),
   gen.constant("2099-04-31T00:00:00Z"),
   gen.constant("2096-02-29T12:00:00Z"),
+  gen.constant("02/31/2099"),
+  gen.constant("Feb 31 2099"),
+  gen.constant("12/31/2099"),
+  gen.constant("2099/02/31"),
   gen.constant("not-a-valid-date"),
   gen.constant("2025-13-45"),
   gen.string({ maxLength: 16 }),
 )
 
-const ISO_DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/
+const ISO_EXPIRY_DATE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/
 
-function isValidCalendarPrefix(raw: string): boolean {
-  const match = ISO_DATE_PREFIX.exec(raw.trim())
-  if (!match) return true
+function isValidIsoExpiry(raw: string): boolean {
+  const match = ISO_EXPIRY_DATE.exec(raw.trim())
+  if (!match) return false
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
@@ -121,7 +128,7 @@ describe("config property tests", () => {
 
         const parsedTime = new Date(until.trim()).getTime()
         const isValidFuture =
-          isValidCalendarPrefix(until) && Number.isFinite(parsedTime) && parsedTime >= Date.now()
+          isValidIsoExpiry(until) && Number.isFinite(parsedTime) && parsedTime >= Date.now()
         expect(result.ignored).toBe(isValidFuture)
       },
     ),
