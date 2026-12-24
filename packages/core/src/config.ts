@@ -151,10 +151,10 @@ const CONFIG_FILES = [".bun-scan.json", ".bun-scan.config.json"] as const
  * Parse env string to number, returning undefined if invalid or unset
  */
 function parseEnvNumber(envVar: string): number | undefined {
-  const value = Bun.env[envVar]
-  if (!value) return undefined
-  const parsed = Number(value)
-  return Number.isNaN(parsed) ? undefined : parsed
+  const raw = Bun.env[envVar]?.trim()
+  if (!raw) return undefined
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
 /**
@@ -293,6 +293,30 @@ function logConfigStats(config: Config): void {
   }
 }
 
+const ISO_EXPIRY_DATE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/
+
+function parseExpiryTimestamp(until: string): number | null {
+  const trimmed = until.trim()
+  const match = ISO_EXPIRY_DATE.exec(trimmed)
+  if (!match) return null
+
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const calendarDate = new Date(Date.UTC(year, month - 1, day))
+  if (
+    calendarDate.getUTCFullYear() !== year ||
+    calendarDate.getUTCMonth() + 1 !== month ||
+    calendarDate.getUTCDate() !== day
+  ) {
+    return null
+  }
+
+  const timestamp = new Date(trimmed).getTime()
+  return Number.isFinite(timestamp) ? timestamp : null
+}
+
 /**
  * Check if a vulnerability should be ignored based on the compiled config
  * Uses Set.has() for O(1) lookups instead of Array.includes() O(n)
@@ -314,9 +338,16 @@ export function shouldIgnoreVulnerability(
   const rule = packageName ? config.packages.get(packageName) : undefined
   if (!rule) return { ignored: false }
 
-  if (rule.until && new Date(rule.until) < new Date()) {
-    logger.debug(`Ignore rule for ${packageName} expired on ${rule.until}`)
-    return { ignored: false }
+  if (rule.until !== undefined) {
+    const expiry = parseExpiryTimestamp(rule.until)
+    if (expiry === null) {
+      logger.warn(`Invalid ignore expiry date "${rule.until}" for ${packageName}`)
+      return { ignored: false }
+    }
+    if (expiry < Date.now()) {
+      logger.debug(`Ignore rule for ${packageName} expired on ${rule.until}`)
+      return { ignored: false }
+    }
   }
 
   const id = idsToCheck.find((candidate) => rule.vulnerabilitiesSet.has(candidate))
