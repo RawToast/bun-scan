@@ -151,10 +151,10 @@ const CONFIG_FILES = [".bun-scan.json", ".bun-scan.config.json"] as const
  * Parse env string to number, returning undefined if invalid or unset
  */
 function parseEnvNumber(envVar: string): number | undefined {
-  const value = Bun.env[envVar]
-  if (!value) return undefined
-  const parsed = Number(value)
-  return Number.isNaN(parsed) ? undefined : parsed
+  const raw = Bun.env[envVar]?.trim()
+  if (!raw) return undefined
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
 /**
@@ -314,9 +314,16 @@ export function shouldIgnoreVulnerability(
   const rule = packageName ? config.packages.get(packageName) : undefined
   if (!rule) return { ignored: false }
 
-  if (rule.until && new Date(rule.until) < new Date()) {
-    logger.debug(`Ignore rule for ${packageName} expired on ${rule.until}`)
-    return { ignored: false }
+  if (rule.until !== undefined) {
+    const expiry = new Date(rule.until).getTime()
+    if (!Number.isFinite(expiry)) {
+      logger.warn(`Invalid ignore expiry date "${rule.until}" for ${packageName}`)
+      return { ignored: false }
+    }
+    if (expiry < Date.now()) {
+      logger.debug(`Ignore rule for ${packageName} expired on ${rule.until}`)
+      return { ignored: false }
+    }
   }
 
   const id = idsToCheck.find((candidate) => rule.vulnerabilitiesSet.has(candidate))
