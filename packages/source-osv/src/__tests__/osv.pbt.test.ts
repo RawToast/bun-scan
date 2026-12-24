@@ -46,9 +46,91 @@ const fuzzedPayloadGen = gen.recursive<unknown>(
   { maxDepth: 3 },
 )
 
+function compareEventVersion(a: string, b: string): number {
+  if (a === "0" && b === "0") return 0
+  if (a === "0") return -1
+  if (b === "0") return 1
+  return compareSemver(a, b)
+}
+
+type TaggedOsvEvent = { kind: "introduced" | "fixed" | "last_affected"; ver: string }
+
+const OSV_EVENT_KIND_ORDER: Record<TaggedOsvEvent["kind"], number> = {
+  fixed: 0,
+  introduced: 1,
+  last_affected: 2,
+}
+
+function tagAndSortOsvEvents(
+  events: readonly { introduced?: string; fixed?: string; last_affected?: string }[],
+): TaggedOsvEvent[] {
+  const tagged: TaggedOsvEvent[] = []
+  for (const event of events) {
+    if (event.introduced) tagged.push({ kind: "introduced", ver: event.introduced })
+    if (event.fixed) tagged.push({ kind: "fixed", ver: event.fixed })
+    if (event.last_affected) tagged.push({ kind: "last_affected", ver: event.last_affected })
+  }
+  return tagged.toSorted(
+    (a, b) =>
+      compareEventVersion(a.ver, b.ver) ||
+      OSV_EVENT_KIND_ORDER[a.kind] - OSV_EVENT_KIND_ORDER[b.kind],
+  )
+}
+
+/**
+ * Reference OSV SEMVER specification oracle:
+ * Events may appear in any order and include consecutive introduced/fixed events.
+ * A version v is affected iff there is an introduced <= v with no intervening fixed <= v
+ * or last_affected < v.
+ */
+function osvSemverSpecOracle(
+  version: string,
+  events: readonly { introduced?: string; fixed?: string; last_affected?: string }[],
+): boolean {
+  let affected = false
+  for (const event of tagAndSortOsvEvents(events)) {
+    const cmp = event.ver === "0" ? -1 : compareSemver(event.ver, version)
+    if (event.kind === "introduced" && cmp <= 0) affected = true
+    else if (event.kind === "fixed" && cmp <= 0) affected = false
+    else if (event.kind === "last_affected" && cmp < 0) affected = false
+  }
+  return affected
+}
+
+const rawOsvEventGen = gen.oneOf(
+  gen.record({ introduced: gen.oneOf(gen.constant("0"), semverGen) }),
+  gen.record({ fixed: semverGen }),
+  gen.record({ last_affected: semverGen }),
+)
+
 describe("@repo/source-osv property tests", () => {
   propTest(
-    "isPackageAffected matches reference interval oracle for OSV SEMVER ranges",
+    "isPackageAffected matches OSV SEMVER spec for arbitrary/unsorted event lists",
+    { maxRuns: 500 },
+    property(
+      semverGen,
+      gen.array(rawOsvEventGen, { minLength: 1, maxLength: 6 }),
+      (version, events) => {
+        const expected = osvSemverSpecOracle(version, events)
+        const actual = isPackageAffected(
+          {
+            name: "demo",
+            version,
+            tarball: "https://example.test/demo.tgz",
+            requestedRange: "*",
+          },
+          {
+            package: { name: "demo", ecosystem: "npm" },
+            ranges: [{ type: "SEMVER", events }],
+          },
+        )
+        expect(actual).toBe(expected)
+      },
+    ),
+  )
+
+  propTest(
+    "isPackageAffected unions overlapping intervals across multiple OSV SEMVER ranges",
     { maxRuns: 500 },
     property(
       semverGen,
@@ -71,14 +153,15 @@ describe("@repo/source-osv property tests", () => {
         )
         if (intervals.length === 0) return
 
-        const events: Array<{ introduced?: string; fixed?: string; last_affected?: string }> = []
-        for (const interval of intervals) {
-          events.push({ introduced: interval.low })
-          if (interval.high !== undefined) {
-            if (interval.inclusive) events.push({ last_affected: interval.high })
-            else events.push({ fixed: interval.high })
-          }
-        }
+        const ranges = intervals.map((interval) => ({
+          type: "SEMVER",
+          events: [
+            { introduced: interval.low },
+            ...(interval.high === undefined
+              ? []
+              : [interval.inclusive ? { last_affected: interval.high } : { fixed: interval.high }]),
+          ],
+        }))
 
         const expectedAffected = intervals.some((interval) => {
           const geLow = interval.low === "0" || compareSemver(version, interval.low) >= 0
@@ -100,7 +183,7 @@ describe("@repo/source-osv property tests", () => {
           },
           {
             package: { name: "demo", ecosystem: "npm" },
-            ranges: [{ type: "SEMVER", events }],
+            ranges,
           },
         )
 

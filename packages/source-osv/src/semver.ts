@@ -50,36 +50,58 @@ function isVersionInRange(version: string, range: OSVRange): boolean {
   return false
 }
 
-/** Each fixed or last_affected event closes one interval. A final interval can be open. */
-function buildSemverRange(events: OSVRange["events"]): string {
-  const intervals: string[] = []
-  let lower = ""
+type SemverEventKind = "fixed" | "introduced" | "last_affected"
+
+interface SemverEvent {
+  kind: SemverEventKind
+  version: string
+}
+
+const EVENT_KIND_ORDER: Record<SemverEventKind, number> = {
+  fixed: 0,
+  introduced: 1,
+  last_affected: 2,
+}
+
+function compareOsvVersion(a: string, b: string): number {
+  if (a === "0" && b === "0") return 0
+  if (a === "0") return -1
+  if (b === "0") return 1
+  return Bun.semver.order(a, b)
+}
+
+function collectSemverEvents(events: OSVRange["events"]): SemverEvent[] {
+  const tagged: SemverEvent[] = []
   for (const event of events) {
-    if (event.introduced) {
-      if (lower) intervals.push(lower)
-      lower = event.introduced === "0" ? "*" : `>=${event.introduced}`
-    }
-    if (event.fixed) {
-      intervals.push(`${lower} <${event.fixed}`.trimStart())
-      lower = ""
-    }
-    if (event.last_affected) {
-      intervals.push(`${lower} <=${event.last_affected}`.trimStart())
-      lower = ""
-    }
+    if (event.introduced) tagged.push({ kind: "introduced", version: event.introduced })
+    if (event.fixed) tagged.push({ kind: "fixed", version: event.fixed })
+    if (event.last_affected) tagged.push({ kind: "last_affected", version: event.last_affected })
   }
-  if (lower) intervals.push(lower)
-  return intervals.join(" || ")
+  return tagged.toSorted(
+    (a, b) =>
+      compareOsvVersion(a.version, b.version) ||
+      EVENT_KIND_ORDER[a.kind] - EVENT_KIND_ORDER[b.kind],
+  )
+}
+
+function applySemverEvent(affected: boolean, event: SemverEvent, version: string): boolean {
+  const cmp = event.version === "0" ? -1 : Bun.semver.order(event.version, version)
+  if (event.kind === "introduced" && cmp <= 0) return true
+  if (event.kind === "fixed" && cmp <= 0) return false
+  if (event.kind === "last_affected" && cmp < 0) return false
+  return affected
 }
 
 function isVersionInSemverRange(version: string, range: OSVRange): boolean {
   try {
-    const combinedRange = buildSemverRange(range.events)
-    if (!combinedRange) return false
-
-    logger.debug(`Checking ${version} against range: ${combinedRange}`)
-
-    return Bun.semver.satisfies(version, combinedRange)
+    // Validate the candidate package version before evaluating events.
+    Bun.semver.order(version, version)
+    const events = collectSemverEvents(range.events)
+    let affected = false
+    for (const event of events) {
+      affected = applySemverEvent(affected, event, version)
+    }
+    return affected
   } catch (error) {
     logger.warn(`Failed to parse semver range`, {
       version,
