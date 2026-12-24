@@ -3,7 +3,12 @@ import { afterEach, describe, expect } from "bun:test"
 import { gen, property } from "@anomaly/tear/pbt"
 import { propTest } from "@anomaly/tear/pbt/bun"
 
-import { compileIgnoreConfig, loadConfig, shouldIgnoreVulnerability } from "../config.js"
+import {
+  compileIgnoreConfig,
+  CONFIG_DEFAULTS,
+  loadConfig,
+  shouldIgnoreVulnerability,
+} from "../config.js"
 import { ENV } from "../constants.js"
 
 const envKeysToReset = [
@@ -24,10 +29,35 @@ const dateUntilGen = gen.oneOf(
   gen.constant(undefined),
   gen.constant("2020-01-01T00:00:00Z"),
   gen.constant("2099-01-01T00:00:00Z"),
+  gen.constant("2099-02-31"),
+  gen.constant("2099-02-29"),
+  gen.constant("2099-04-31T00:00:00Z"),
+  gen.constant("2096-02-29T12:00:00Z"),
   gen.constant("not-a-valid-date"),
   gen.constant("2025-13-45"),
   gen.string({ maxLength: 16 }),
 )
+
+const ISO_DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/
+
+function isValidCalendarPrefix(raw: string): boolean {
+  const match = ISO_DATE_PREFIX.exec(raw.trim())
+  if (!match) return true
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === day
+  )
+}
+
+function expectedTimeout(raw: string, fallback: number): number {
+  const trimmed = raw.trim()
+  if (!trimmed) return fallback
+  const parsed = Number(trimmed)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
 
 function restoreEnv(snapshot: Map<string, string | undefined>): void {
   for (const [key, value] of snapshot) {
@@ -55,22 +85,14 @@ describe("config property tests", () => {
       Bun.env["NPM_SCANNER_TIMEOUT_MS"] = npmTimeout
 
       const config = await loadConfig()
-      const resolvedOsv = config.osv?.timeoutMs
-      const resolvedNpm = config.npm?.timeoutMs
-
-      expect(typeof resolvedOsv).toBe("number")
-      expect(Number.isFinite(resolvedOsv)).toBe(true)
-      expect(resolvedOsv).toBeGreaterThan(0)
-
-      expect(typeof resolvedNpm).toBe("number")
-      expect(Number.isFinite(resolvedNpm)).toBe(true)
-      expect(resolvedNpm).toBeGreaterThan(0)
+      expect(config.osv?.timeoutMs).toBe(expectedTimeout(osvTimeout, CONFIG_DEFAULTS.osv.timeoutMs))
+      expect(config.npm?.timeoutMs).toBe(expectedTimeout(npmTimeout, CONFIG_DEFAULTS.npm.timeoutMs))
     }),
   )
 
   propTest(
-    "shouldIgnoreVulnerability treats malformed until dates as not actively suppressing",
-    { maxRuns: 200 },
+    "shouldIgnoreVulnerability treats malformed and impossible calendar until dates as not suppressing",
+    { maxRuns: 250 },
     property(
       gen.constantFrom("CVE-1", "CVE-2", "GHSA-1"),
       gen.uniqueArray(gen.constantFrom("CVE-1", "CVE-2", "GHSA-1"), { maxLength: 2 }),
@@ -97,8 +119,9 @@ describe("config property tests", () => {
           return
         }
 
-        const parsedTime = new Date(until).getTime()
-        const isValidFuture = Number.isFinite(parsedTime) && parsedTime >= Date.now()
+        const parsedTime = new Date(until.trim()).getTime()
+        const isValidFuture =
+          isValidCalendarPrefix(until) && Number.isFinite(parsedTime) && parsedTime >= Date.now()
         expect(result.ignored).toBe(isValidFuture)
       },
     ),
