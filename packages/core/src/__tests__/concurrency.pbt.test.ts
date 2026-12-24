@@ -16,6 +16,24 @@ async function yieldTicks(ticks: number): Promise<void> {
   }
 }
 
+function expectSettledOutcome(
+  result: PromiseSettledResult<number> | undefined,
+  task: ScheduledTask,
+  index: number,
+  expectedValue: number,
+): void {
+  if (!task.fail) {
+    expect(result).toEqual({ status: "fulfilled", value: expectedValue })
+    return
+  }
+  expect(result?.status).toBe("rejected")
+  if (result?.status !== "rejected") return
+  expect(result.reason).toBeInstanceOf(Error)
+  if (result.reason instanceof Error) {
+    expect(result.reason.message).toBe(`fail-${index}`)
+  }
+}
+
 async function verifyOrderedConcurrency(
   tasks: ScheduledTask[],
   concurrency: number,
@@ -42,12 +60,7 @@ async function verifyOrderedConcurrency(
   expect(results).toHaveLength(tasks.length)
 
   for (const [index, task] of tasks.entries()) {
-    const result = results[index]
-    if (task.fail) {
-      expect(result?.status).toBe("rejected")
-    } else {
-      expect(result).toEqual({ status: "fulfilled", value: index * 10 })
-    }
+    expectSettledOutcome(results[index], task, index, index * 10)
   }
 }
 
@@ -86,7 +99,14 @@ async function verifyStopOnError(tasks: ScheduledTask[], concurrency: number): P
   expect(inFlight).toBe(0)
   expect(maxInFlight).toBeLessThanOrEqual(expectedLimit)
   expect(startedAfterSettledRejection).toBe(false)
-  expect(results).toHaveLength(startedIndices.length)
+
+  const orderedStarted = startedIndices.toSorted((a, b) => a - b)
+  expect(results).toHaveLength(orderedStarted.length)
+  for (const [resultIndex, taskIndex] of orderedStarted.entries()) {
+    const task = tasks[taskIndex]
+    if (!task) continue
+    expectSettledOutcome(results[resultIndex], task, taskIndex, taskIndex)
+  }
 
   const hasFailure = tasks.some((task) => task.fail)
   if (!hasFailure) {
