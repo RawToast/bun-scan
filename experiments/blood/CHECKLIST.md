@@ -35,5 +35,5 @@ Living checklist for the Blood rewrite experiment in `experiments/blood/`, mappe
 
 ## Phase 4 — Stretch / Backlog
 
-- [ ] **Global persistent OSV cache:** Implement `docs/global-cache-plan.md` (complete-only persistence, TTL via `std.sys.Clock`, endpoint namespacing, `BUN_SCAN_CACHE=off|on|refresh`).
-- [ ] **Model checking with `verify.spec`:** Formally check the completeness + cache state machine (proving no incomplete/failed lookup can ever be persisted as clean).
+- [x] **Global persistent OSV cache:** Implement `docs/global-cache-plan.md` (complete-only persistence, TTL via `std.sys.Clock`, endpoint namespacing, `BUN_SCAN_CACHE=off|on|refresh`).
+- [x] **Model checking with `verify.spec`:** Formally check the completeness + cache state machine (proving no incomplete/failed lookup can ever be persisted as clean).

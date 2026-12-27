@@ -141,6 +141,23 @@ pub struct IgnoreConfig {
     pub packages: Map<str, IgnorePackageRule> = Map.new<str, IgnorePackageRule>(),
 }
 
+/// Persistent OSV cache operating mode.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum CacheMode {
+    Off,
+    On,
+    Refresh,
+}
+
+/// Resolved runtime cache settings (validated independently from core scanner config).
+@derive(std.Eq, std.Show)
+pub struct CacheConfig {
+    pub mode: CacheMode = CacheMode.Off,
+    pub dir: Option<str> = Option.None,
+    pub max_age_seconds: u64 = 3_600u64,
+}
+
 /// Resolved application configuration (defaults + env + config file).
 @derive(std.Eq, std.Show)
 pub struct AppConfig {
@@ -151,9 +168,10 @@ pub struct AppConfig {
     pub ignore: IgnoreConfig = IgnoreConfig {},
     pub osv: OsvConfig = OsvConfig {},
     pub npm: NpmConfig = NpmConfig {},
+    pub cache: CacheConfig = CacheConfig {},
 }
 
-/// Result of scanning packages, tracking advisories, suppressions, completeness, and warnings.
+/// Result of scanning packages, tracking advisories, suppressions, completeness, cache stats, and warnings.
 @derive(std.Eq, std.Show)
 pub struct ScanReport {
     pub advisories: Vec<SecurityAdvisory> = [],
@@ -161,4 +179,6 @@ pub struct ScanReport {
     pub warnings: Vec<str> = [],
     pub complete_packages: u64 = 0u64,
     pub incomplete_packages: u64 = 0u64,
+    pub cache_hits: u64 = 0u64,
+    pub cache_misses: u64 = 0u64,
 }

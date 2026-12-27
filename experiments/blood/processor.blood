@@ -352,15 +352,15 @@ pub fn process_vulnerabilities(
     process_matches(matches, ignore)
 }
 
-/// End-to-end OSV scan applying strict/lenient completeness policy, ignores, and dedup.
-pub fn scan_packages_osv(
-    packages: Vec<PackageSpec>,
-    config: OsvConfig = OsvConfig {},
-    ignore: IgnoreConfig = IgnoreConfig {},
-) -> ScanReport needs { http.Client, std.sys.Clock } fails { ScanError } {
-    let lookups = query_osv_lookups(packages, config)
+priv fn finalize_osv_lookups(
+    lookups: Vec<PackageLookup>,
+    config: OsvConfig,
+    ignore: IgnoreConfig,
+    move warnings: Vec<str>,
+    cache_hits: u64,
+    cache_misses: u64,
+) -> ScanReport needs { std.sys.Clock } fails { ScanError } {
     let matches: Vec<OsvMatch> = []
-    let warnings: Vec<str> = []
     let complete_packages: u64 = 0u64
     let incomplete_packages: u64 = 0u64
     let first_failure_detail = ""
@@ -407,5 +407,63 @@ pub fn scan_packages_osv(
         warnings,
         complete_packages,
         incomplete_packages,
+        cache_hits,
+        cache_misses,
     }
+}
+
+/// End-to-end OSV scan without persistent caching (for pure HTTP/Clock callers and tests).
+pub fn scan_packages_osv(
+    packages: Vec<PackageSpec>,
+    config: OsvConfig = OsvConfig {},
+    ignore: IgnoreConfig = IgnoreConfig {},
+) -> ScanReport needs { http.Client, std.sys.Clock } fails { ScanError } {
+    let lookups = query_osv_lookups(packages, config)
+    let warnings: Vec<str> = []
+    finalize_osv_lookups(lookups, config, ignore, move warnings, 0u64, packages.len())?
+}
+
+/// End-to-end OSV scan with optional persistent global SQLite caching (`cache-v1.sqlite`).
+/// Flow: short read scope -> online query for misses only -> short write scope for Complete
+/// lookups only -> strict/lenient completeness check -> current ignore/severity evaluation.
+pub fn scan_packages_osv_cached(
+    packages: Vec<PackageSpec>,
+    config: OsvConfig = OsvConfig {},
+    ignore: IgnoreConfig = IgnoreConfig {},
+    cache_cfg: CacheConfig = CacheConfig {},
+) -> ScanReport needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ScanError } {
+    if cache_cfg.mode is .Off {
+        return scan_packages_osv(packages, config, ignore)?
+    }
+
+    let read_batch = cache_read_osv(packages, config.api_base_url, cache_cfg)
+    let warnings: Vec<str> = []
+    for w in read_batch.warnings {
+        warnings.push(w.clone())
+    }
+
+    let cache_hits = read_batch.hits.len()
+    let cache_misses = read_batch.misses.len()
+
+    let live_lookups = if read_batch.misses.is_empty() {
+        []
+    } else {
+        query_osv_lookups(read_batch.misses, config)
+    }
+
+    // Persist newly completed lookups even if another package makes a strict scan fail.
+    let write_warnings = cache_write_osv(live_lookups, config.api_base_url, cache_cfg)
+    for w in write_warnings {
+        warnings.push(w.clone())
+    }
+
+    let all_lookups: Vec<PackageLookup> = []
+    for h in move read_batch.hits {
+        all_lookups.push(move h)
+    }
+    for l in move live_lookups {
+        all_lookups.push(move l)
+    }
+
+    finalize_osv_lookups(all_lookups, config, ignore, move warnings, cache_hits, cache_misses)?
 }

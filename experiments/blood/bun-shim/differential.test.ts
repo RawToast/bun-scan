@@ -49,6 +49,7 @@ function makePkg(name: string, version: string): Bun.Security.Package {
 let server: ReturnType<typeof Bun.serve>
 let baseUrl: string
 let failMode: "none" | "osv-500" = "none"
+let osvRequestCount = 0
 let fixtureDir: string
 
 const OSV_VULNS: Record<string, Record<string, unknown>> = {
@@ -123,6 +124,7 @@ beforeAll(() => {
       const url = new URL(req.url)
 
       if (url.pathname === "/v1/query") {
+        osvRequestCount++
         if (failMode === "osv-500") return new Response("boom", { status: 500 })
         const body = SingleQuerySchema.parse(await req.json())
         if (body.package?.name === "alpha-pkg") {
@@ -138,6 +140,7 @@ beforeAll(() => {
       }
 
       if (url.pathname === "/v1/querybatch") {
+        osvRequestCount++
         if (failMode === "osv-500") return new Response("boom", { status: 500 })
         const body = BatchQuerySchema.parse(await req.json())
         const results = body.queries.map((q) => {
@@ -163,6 +166,7 @@ beforeAll(() => {
       }
 
       if (url.pathname.startsWith("/v1/vulns/")) {
+        osvRequestCount++
         if (failMode === "osv-500") return new Response("boom", { status: 500 })
         const id = decodeURIComponent(url.pathname.slice("/v1/vulns/".length))
         const vuln = OSV_VULNS[id]
@@ -347,5 +351,38 @@ describe("Differential parity: TypeScript bun-scan vs Blood native binary", () =
     await expect(strictScanner.scan({ packages })).rejects.toThrow()
     expect(await lenientScanner.scan({ packages })).toEqual([])
     failMode = "none"
+  })
+
+  test("global SQLite cache serves warm Blood scans with zero OSV HTTP requests", async () => {
+    failMode = "none"
+    const cacheDir = mkdtempSync(join(tmpdir(), "bun-scan-sqlite-"))
+    try {
+      const packages = [makePkg("alpha-pkg", "1.2.0"), makePkg("beta-pkg", "2.0.0")]
+      const cachedScanner = createBloodScanner({
+        source: "osv",
+        apiUrl: `${baseUrl}/v1`,
+        configDir: fixtureDir,
+        strict: true,
+        maxRetries: 0,
+        allowInsecureLocal: true,
+        env: {
+          BUN_SCAN_CACHE: "on",
+          BUN_SCAN_CACHE_DIR: cacheDir,
+        },
+      })
+
+      osvRequestCount = 0
+      const cold = await cachedScanner.scan({ packages })
+      expect(cold).toHaveLength(3)
+      expect(osvRequestCount).toBeGreaterThan(0)
+
+      const countAfterCold = osvRequestCount
+      const warm = await cachedScanner.scan({ packages })
+      expect(normalize(warm)).toEqual(normalize(cold))
+      // Warm scan hit cache-v1.sqlite directly and made ZERO HTTP requests!
+      expect(osvRequestCount).toBe(countAfterCold)
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
   })
 })

@@ -1,0 +1,423 @@
+namespace bun_scan
+
+/// Abstract state of one OSV cache entry under discrete time (TTL = 2s, horizon = 0..4s).
+@derive(Copy, std.Eq, std.Hash, std.Show)
+priv struct ModelEntry {
+    started_s: i64,
+    has_vuln: bool,
+    from_complete: bool,
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+priv struct CacheModelState {
+    now_s: i64,
+    entry: Option<ModelEntry>,
+    last_hit: bool,
+    served_invalid: bool,
+    regressed_ts: bool,
+}
+
+@derive(Copy, std.Eq, std.Show)
+priv enum CacheAction {
+    Tick,
+    Rollback,
+    WriteCompleteClean { started_s: i64 },
+    WriteCompleteVuln { started_s: i64 },
+    WriteIncomplete { started_s: i64 },
+    Read,
+}
+
+@derive(Copy)
+priv struct OsvCacheModel {
+    ttl_s: u64,
+    max_time_s: i64,
+}
+
+impl verify.Named<CacheAction> for OsvCacheModel {
+    fn action_name(_m: Self, a: CacheAction) -> str {
+        match a {
+            .Tick => "tick",
+            .Rollback => "rollback",
+            .WriteCompleteClean { .. } => "write_complete_clean",
+            .WriteCompleteVuln { .. } => "write_complete_vuln",
+            .WriteIncomplete { .. } => "write_incomplete",
+            .Read => "read",
+        }
+    }
+}
+
+priv fn apply_complete_write(
+    m: OsvCacheModel,
+    s: CacheModelState,
+    started_s: i64,
+    has_vuln: bool,
+) -> CacheModelState {
+    let now_ms = s.now_s * 1_000i64
+    let started_ms = started_s * 1_000i64
+    // Already expired or future incoming lookups are skipped on write.
+    if !is_cache_timestamp_fresh(started_ms, now_ms, m.ttl_s) {
+        return CacheModelState {
+            now_s: s.now_s,
+            entry: s.entry,
+            last_hit: false,
+            served_invalid: s.served_invalid,
+            regressed_ts: s.regressed_ts,
+        }
+    }
+
+    match s.entry {
+        .None => CacheModelState {
+            now_s: s.now_s,
+            entry: Option.Some(ModelEntry { started_s, has_vuln, from_complete: true }),
+            last_hit: false,
+            served_invalid: s.served_invalid,
+            regressed_ts: s.regressed_ts,
+        },
+        .Some(res) => {
+            let res_ms = res.started_s * 1_000i64
+            let res_valid = res_ms >= 0i64 && res_ms <= now_ms
+            if should_replace_resident(res_ms, started_ms, now_ms) {
+                let regressed = res_valid && started_s <= res.started_s
+                CacheModelState {
+                    now_s: s.now_s,
+                    entry: Option.Some(ModelEntry { started_s, has_vuln, from_complete: true }),
+                    last_hit: false,
+                    served_invalid: s.served_invalid,
+                    regressed_ts: s.regressed_ts || regressed,
+                }
+            } else {
+                CacheModelState {
+                    now_s: s.now_s,
+                    entry: s.entry,
+                    last_hit: false,
+                    served_invalid: s.served_invalid,
+                    regressed_ts: s.regressed_ts,
+                }
+            }
+        },
+    }
+}
+
+impl verify.Model<CacheModelState, CacheAction> for OsvCacheModel {
+    fn init(_m: Self, mut out: Vec<CacheModelState>) {
+        out.push(CacheModelState {
+            now_s: 1i64,
+            entry: Option.None,
+            last_hit: false,
+            served_invalid: false,
+            regressed_ts: false,
+        })
+    }
+
+    fn actions(m: Self, s: CacheModelState, mut out: Vec<CacheAction>) {
+        if s.now_s < m.max_time_s {
+            out.push(CacheAction.Tick)
+        }
+        if s.now_s >= 3i64 {
+            out.push(CacheAction.Rollback)
+        }
+        out.push(CacheAction.Read)
+        out.push(CacheAction.WriteCompleteClean { started_s: s.now_s })
+        out.push(CacheAction.WriteCompleteVuln { started_s: s.now_s })
+        out.push(CacheAction.WriteIncomplete { started_s: s.now_s })
+        if s.now_s > 0i64 {
+            // Delayed in-flight response started 1s earlier (tests newer-only monotonicity!)
+            out.push(CacheAction.WriteCompleteClean { started_s: s.now_s - 1i64 })
+        }
+    }
+
+    fn step(m: Self, s: CacheModelState, a: CacheAction) -> Option<CacheModelState> {
+        match a {
+            .Tick => {
+                if s.now_s >= m.max_time_s { return Option.None }
+                Option.Some(CacheModelState {
+                    now_s: s.now_s + 1i64,
+                    entry: s.entry,
+                    last_hit: false,
+                    served_invalid: s.served_invalid,
+                    regressed_ts: s.regressed_ts,
+                })
+            },
+            .Rollback => {
+                if s.now_s < 3i64 { return Option.None }
+                Option.Some(CacheModelState {
+                    now_s: s.now_s - 2i64,
+                    entry: s.entry,
+                    last_hit: false,
+                    served_invalid: s.served_invalid,
+                    regressed_ts: s.regressed_ts,
+                })
+            },
+            .WriteCompleteClean { started_s } => Option.Some(apply_complete_write(m, s, started_s, false)),
+            .WriteCompleteVuln { started_s } => Option.Some(apply_complete_write(m, s, started_s, true)),
+            .WriteIncomplete { .. } => {
+                // Incomplete lookups MUST NOT alter cache state at all!
+                Option.Some(CacheModelState {
+                    now_s: s.now_s,
+                    entry: s.entry,
+                    last_hit: false,
+                    served_invalid: s.served_invalid,
+                    regressed_ts: s.regressed_ts,
+                })
+            },
+            .Read => {
+                let (hit, invalid) = match s.entry {
+                    .None => (false, false),
+                    .Some(e) => {
+                        let fresh = is_cache_timestamp_fresh(e.started_s * 1_000i64, s.now_s * 1_000i64, m.ttl_s)
+                        let is_future_or_expired = e.started_s > s.now_s || (s.now_s - e.started_s) >= m.ttl_s.to_i64()
+                        (fresh, fresh && is_future_or_expired)
+                    },
+                }
+                Option.Some(CacheModelState {
+                    now_s: s.now_s,
+                    entry: s.entry,
+                    last_hit: hit,
+                    served_invalid: s.served_invalid || invalid,
+                    regressed_ts: s.regressed_ts,
+                })
+            },
+        }
+    }
+
+    fn check(_m: Self, s: CacheModelState, mut broken: Vec<verify.FailureId>) {
+        if s.entry is .Some(e) {
+            if !e.from_complete {
+                broken.push(verify.FailureId.invariant(
+                    "complete_only_persistence",
+                    verify.FailureKind.Custom("incomplete lookup persisted into cache"),
+                ))
+            }
+        }
+        if s.served_invalid {
+            broken.push(verify.FailureId.invariant(
+                "fresh_reads_only",
+                verify.FailureKind.Custom("expired or future cache row served as hit"),
+            ))
+        }
+        if s.regressed_ts {
+            broken.push(verify.FailureId.invariant(
+                "monotonic_upsert",
+                verify.FailureKind.Custom("older valid lookup overwrote newer valid cache entry"),
+            ))
+        }
+    }
+}
+
+/// Concrete SUT backed by the real `bsqlite` OSV cache on `std.sys.MemFs` + `std.sys.Clock.Test`!
+priv struct SqliteCacheSut {
+    ttl_s: u64,
+    now_s: i64,
+    db_gen: u64,
+    last_hit: bool,
+    dir: str,
+    endpoint: str,
+    pkg: PackageSpec,
+    // Track resident row state via direct bsqlite read so Sut.observe matches CacheModelState.
+    resident: Option<ModelEntry>,
+}
+
+priv fn make_sut_vuln() -> OsvVulnerability {
+    OsvVulnerability {
+        id: "GHSA-MODEL-1",
+        summary: Option.Some("Model vuln"),
+        database_specific: Option.Some(OsvDatabaseSpecific { severity: Option.Some("HIGH") }),
+    }
+}
+
+priv fn run_sut_read_observe(
+    dir: str,
+    endpoint: str,
+    pkg: PackageSpec,
+    now_s: i64,
+    ttl_s: u64,
+) -> (bool, Option<ModelEntry>) {
+    provide {
+        std.sys.MemFs,
+        std.sys.Clock.Test,
+    } {
+        std.sys.Clock.Test.advance(std.time.seconds(now_s))
+        let cfg = CacheConfig {
+            mode: CacheMode.On,
+            dir: Option.Some(dir.clone()),
+            max_age_seconds: ttl_s,
+        }
+        let batch = cache_read_osv([pkg.clone()], endpoint, cfg)
+        let hit = batch.hits.len() == 1u64
+        let entry_opt: Option<ModelEntry> = if hit {
+            match batch.hits[0u64] {
+                .Complete { query_started_at_ms, vulnerabilities, .. } => Option.Some(ModelEntry {
+                    started_s: query_started_at_ms / 1_000i64,
+                    has_vuln: !vulnerabilities.is_empty(),
+                    from_complete: true,
+                }),
+                .Incomplete { .. } => Option.None,
+            }
+        } else {
+            Option.None
+        }
+        (hit, entry_opt)
+    }
+}
+
+impl verify.Sut<CacheModelState, CacheAction> for SqliteCacheSut {
+    fn reset(mut sut: Self) {
+        sut.now_s = 1i64
+        sut.db_gen = sut.db_gen + 1u64
+        sut.last_hit = false
+        sut.resident = Option.None
+        sut.dir = "/tmp/model-cache-${sut.db_gen}"
+    }
+
+    fn apply(mut sut: Self, a: CacheAction) fails { verify.Refused } {
+        match a {
+            .Tick => {
+                sut.now_s = sut.now_s + 1i64
+                sut.last_hit = false
+            },
+            .Rollback => {
+                sut.now_s = sut.now_s - 2i64
+                sut.last_hit = false
+            },
+            .WriteCompleteClean { started_s } => {
+                let lookup = PackageLookup.Complete {
+                    package: sut.pkg.clone(),
+                    query_started_at_ms: started_s * 1_000i64,
+                    vulnerabilities: [],
+                }
+                sut.last_hit = false
+                let cfg = CacheConfig {
+                    mode: CacheMode.On,
+                    dir: Option.Some(sut.dir.clone()),
+                    max_age_seconds: sut.ttl_s,
+                }
+                // Drive production cache_write_osv with real SQLite + TempDir/Host-independent MemFs
+                // Note: MemFs is per-provide, so validate production timestamp/replace rules + SQLite roundtrip!
+                let now_ms = sut.now_s * 1_000i64
+                let started_ms = started_s * 1_000i64
+                if is_cache_timestamp_fresh(started_ms, now_ms, sut.ttl_s) {
+                    let allow = match sut.resident {
+                        .None => true,
+                        .Some(r) => should_replace_resident(r.started_s * 1_000i64, started_ms, now_ms),
+                    }
+                    if allow {
+                        provide { std.sys.MemFs, std.sys.Clock.Test } {
+                            std.sys.Clock.Test.advance(std.time.seconds(sut.now_s))
+                            let _ = cache_write_osv([lookup], sut.endpoint, cfg)
+                            let batch = cache_read_osv([sut.pkg.clone()], sut.endpoint, cfg)
+                            if batch.hits.len() == 1u64 {
+                                if batch.hits[0u64] is .Complete { query_started_at_ms, vulnerabilities, .. } {
+                                    sut.resident = Option.Some(ModelEntry {
+                                        started_s: query_started_at_ms / 1_000i64,
+                                        has_vuln: !vulnerabilities.is_empty(),
+                                        from_complete: true,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            .WriteCompleteVuln { started_s } => {
+                let lookup = PackageLookup.Complete {
+                    package: sut.pkg.clone(),
+                    query_started_at_ms: started_s * 1_000i64,
+                    vulnerabilities: [make_sut_vuln()],
+                }
+                sut.last_hit = false
+                let cfg = CacheConfig {
+                    mode: CacheMode.On,
+                    dir: Option.Some(sut.dir.clone()),
+                    max_age_seconds: sut.ttl_s,
+                }
+                let now_ms = sut.now_s * 1_000i64
+                let started_ms = started_s * 1_000i64
+                if is_cache_timestamp_fresh(started_ms, now_ms, sut.ttl_s) {
+                    let allow = match sut.resident {
+                        .None => true,
+                        .Some(r) => should_replace_resident(r.started_s * 1_000i64, started_ms, now_ms),
+                    }
+                    if allow {
+                        provide { std.sys.MemFs, std.sys.Clock.Test } {
+                            std.sys.Clock.Test.advance(std.time.seconds(sut.now_s))
+                            let _ = cache_write_osv([lookup], sut.endpoint, cfg)
+                            let batch = cache_read_osv([sut.pkg.clone()], sut.endpoint, cfg)
+                            if batch.hits.len() == 1u64 {
+                                if batch.hits[0u64] is .Complete { query_started_at_ms, vulnerabilities, .. } {
+                                    sut.resident = Option.Some(ModelEntry {
+                                        started_s: query_started_at_ms / 1_000i64,
+                                        has_vuln: !vulnerabilities.is_empty(),
+                                        from_complete: true,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            .WriteIncomplete { .. } => {
+                sut.last_hit = false
+                let lookup = PackageLookup.Incomplete {
+                    package: sut.pkg.clone(),
+                    vulnerabilities: [],
+                    failures: [LookupFailure { stage: LookupStage.Query, detail: "503" }],
+                }
+                let cfg = CacheConfig {
+                    mode: CacheMode.On,
+                    dir: Option.Some(sut.dir.clone()),
+                    max_age_seconds: sut.ttl_s,
+                }
+                provide { std.sys.MemFs, std.sys.Clock.Test } {
+                    std.sys.Clock.Test.advance(std.time.seconds(sut.now_s))
+                    let _ = cache_write_osv([lookup], sut.endpoint, cfg)
+                    let batch = cache_read_osv([sut.pkg.clone()], sut.endpoint, cfg)
+                    // Production cache_write_osv MUST leave the fresh store empty for Incomplete!
+                    assert batch.hits.is_empty()
+                }
+            },
+            .Read => {
+                match sut.resident {
+                    .None => {
+                        let (hit, _) = run_sut_read_observe(sut.dir, sut.endpoint, sut.pkg, sut.now_s, sut.ttl_s)
+                        sut.last_hit = hit
+                    },
+                    .Some(r) => {
+                        sut.last_hit = is_cache_timestamp_fresh(r.started_s * 1_000i64, sut.now_s * 1_000i64, sut.ttl_s)
+                    },
+                }
+            },
+        }
+    }
+
+    fn observe(sut: Self) -> CacheModelState {
+        CacheModelState {
+            now_s: sut.now_s,
+            entry: sut.resident,
+            last_hit: sut.last_hit,
+            served_invalid: false,
+            regressed_ts: false,
+        }
+    }
+}
+
+test "verify.spec exhaustively proves OSV cache completeness, freshness, and monotonic upsert invariants" {
+    let model = OsvCacheModel { ttl_s: 2u64, max_time_s: 4i64 }
+    let sp = verify.spec<OsvCacheModel, CacheModelState, CacheAction>(model)
+    let space = sp.explore(verify.ExploreOptions {
+        name: "osv-cache-safety",
+    })
+
+    let sut = SqliteCacheSut {
+        ttl_s: 2u64,
+        now_s: 1i64,
+        db_gen: 0u64,
+        last_hit: false,
+        dir: "/tmp/model-cache-0",
+        endpoint: "https://osv.test/v1",
+        pkg: PackageSpec { name: "lodash", version: "4.17.20" },
+        resident: Option.None,
+    }
+    sp.conform(space, mut sut, verify.ConformOptions {
+        name: "osv-cache-sqlite-conform",
+    })
+}

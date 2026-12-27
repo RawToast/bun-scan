@@ -4,6 +4,7 @@ Package {
     entry: "bun_scan.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]
     grants: [

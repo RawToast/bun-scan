@@ -20,6 +20,15 @@ priv struct NpmFileConfig {
     timeout_ms: Option<u64> = Option.None,
 }
 
+/// Raw cache section inside `.bun-scan.json` (validated independently of core settings).
+@derive(Copy, std.Eq, std.Show, std.Json)
+priv struct CacheFileConfig {
+    @std.Json(omit_empty)
+    enabled: Option<bool> = Option.None,
+    @std.Json(rename: "maxAgeSeconds", omit_empty)
+    max_age_seconds: Option<i64> = Option.None,
+}
+
 /// Raw `.bun-scan.json` / `.bun-scan.config.json` document.
 @derive(std.Eq, std.Show, std.Json)
 priv struct RawConfigFile {
@@ -39,6 +48,8 @@ priv struct RawConfigFile {
     osv: Option<OsvFileConfig> = Option.None,
     @std.Json(omit_empty)
     npm: Option<NpmFileConfig> = Option.None,
+    @std.Json(omit_empty)
+    cache: Option<CacheFileConfig> = Option.None,
 }
 
 /// Result of loading configuration along with any non-fatal warnings.
@@ -104,7 +115,61 @@ priv fn parse_log_level(s: str) -> Option<LogLevel> {
     Option.None
 }
 
-priv fn merge_config(file: Option<RawConfigFile>) -> AppConfig needs { std.sys.Env } {
+priv fn parse_cache_mode_env(mut warnings: Vec<str>) -> Option<CacheMode> needs { std.sys.Env } {
+    match std.sys.Env.var("BUN_SCAN_CACHE") {
+        .None => Option.None,
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            if trimmed.is_empty() { return Option.None }
+            if trimmed == "off" || trimmed == "OFF" { return Option.Some(CacheMode.Off) }
+            if trimmed == "on" || trimmed == "ON" { return Option.Some(CacheMode.On) }
+            if trimmed == "refresh" || trimmed == "REFRESH" { return Option.Some(CacheMode.Refresh) }
+            warnings.push("Invalid BUN_SCAN_CACHE value \"$trimmed\"; persistent cache disabled")
+            Option.Some(CacheMode.Off)
+        },
+    }
+}
+
+priv fn resolve_cache_config(
+    file_cache: Option<CacheFileConfig>,
+    mut warnings: Vec<str>,
+) -> CacheConfig needs { std.sys.Env } {
+    let env_mode = parse_cache_mode_env(mut warnings)
+    let mode = match env_mode {
+        .Some(m) => m,
+        .None => match file_cache {
+            .Some(fc) => if fc.enabled ?? false { CacheMode.On } else { CacheMode.Off },
+            .None => CacheMode.Off,
+        },
+    }
+    if mode is .Off {
+        return CacheConfig { mode: CacheMode.Off, dir: Option.None, max_age_seconds: CACHE_DEFAULT_TTL_SECONDS }
+    }
+
+    let max_age_seconds = CACHE_DEFAULT_TTL_SECONDS
+    if file_cache is .Some(fc) {
+        if fc.max_age_seconds is .Some(raw_ttl) {
+            if raw_ttl < 1i64 || raw_ttl > CACHE_MAX_TTL_SECONDS.to_i64() {
+                warnings.push("Invalid cache.maxAgeSeconds ($raw_ttl); persistent cache disabled")
+                return CacheConfig { mode: CacheMode.Off, dir: Option.None, max_age_seconds: CACHE_DEFAULT_TTL_SECONDS }
+            }
+            max_age_seconds = raw_ttl.to_u64()
+        }
+    }
+
+    if has_untrusted_transport_env() {
+        return CacheConfig { mode: CacheMode.Off, dir: Option.None, max_age_seconds }
+    }
+
+    let dir = resolve_cache_dir(mut warnings)
+    if dir.is_none() {
+        return CacheConfig { mode: CacheMode.Off, dir: Option.None, max_age_seconds }
+    }
+
+    CacheConfig { mode, dir, max_age_seconds }
+}
+
+priv fn merge_config(file: Option<RawConfigFile>, mut warnings: Vec<str>) -> AppConfig needs { std.sys.Env } {
     let env_source = match std.sys.Env.var("BUN_SCAN_SOURCE") {
         .Some(v) => parse_source_kind(v.trim()),
         .None => SourceKind.Osv,
@@ -177,6 +242,9 @@ priv fn merge_config(file: Option<RawConfigFile>) -> AppConfig needs { std.sys.E
             if f_npm.registry_url is .Some(u) { cfg.npm.registry_url = u.clone() }
             if f_npm.timeout_ms is .Some(t) && t > 0u64 { cfg.npm.timeout_ms = t }
         }
+        cfg.cache = resolve_cache_config(raw.cache, mut warnings)
+    } else {
+        cfg.cache = resolve_cache_config(Option.None, mut warnings)
     }
 
     cfg
@@ -242,8 +310,9 @@ pub fn load_config(dir: str = ".") -> ConfigLoadResult needs { std.sys.Fs, std.s
                         continue
                     },
                     .Ok(raw_cfg) => {
+                        let resolved = merge_config(Option.Some(raw_cfg), mut warnings)
                         return ConfigLoadResult {
-                            config: merge_config(Option.Some(raw_cfg)),
+                            config: resolved,
                             loaded_from: Option.Some(path),
                             warnings,
                         }
@@ -253,8 +322,9 @@ pub fn load_config(dir: str = ".") -> ConfigLoadResult needs { std.sys.Fs, std.s
         }
     }
 
+    let resolved = merge_config(Option.None, mut warnings)
     ConfigLoadResult {
-        config: merge_config(Option.None),
+        config: resolved,
         loaded_from: Option.None,
         warnings,
     }

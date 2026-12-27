@@ -1,0 +1,527 @@
+namespace bun_scan
+
+pub const CACHE_FORMAT_VERSION: u64 = 1u64
+pub const CACHE_DB_FILENAME: str = "cache-v1.sqlite"
+pub const CACHE_DEFAULT_TTL_SECONDS: u64 = 3_600u64
+pub const CACHE_MAX_TTL_SECONDS: u64 = 86_400u64
+pub const CACHE_MAX_PAYLOAD_BYTES: u64 = 1_048_576u64       // 1 MiB per entry
+pub const CACHE_MAX_TOTAL_BYTES: u64 = 67_108_864u64        // 64 MiB total accounted
+pub const CACHE_MIN_ROW_BYTES: u64 = 1_024u64               // 1 KiB minimum charge per row
+
+/// Explicit versioned projection of OSV vulnerability fields persisted in `cache-v1.sqlite`.
+/// Strips `affected` and unrelated metadata; exact query association is carried by cache identity.
+@derive(std.Eq, std.Show, std.Json)
+pub struct CachedOsvVuln {
+    pub id: str,
+    @std.Json(omit_empty)
+    pub summary: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub details: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub modified: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub published: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub withdrawn: Option<str> = Option.None,
+    pub aliases: Vec<str> = [],
+    pub references: Vec<OsvReference> = [],
+    @std.Json(omit_empty)
+    pub database_specific: Option<OsvDatabaseSpecific> = Option.None,
+    pub severity: Vec<OsvSeverity> = [],
+}
+
+/// Canonical cache identity tuple serialized and validated on read.
+@derive(std.Eq, std.Show, std.Json)
+pub struct CacheIdentity {
+    pub format_version: u64,
+    pub source: str,
+    pub endpoint: str,
+    pub ecosystem: str,
+    pub name: str,
+    pub version: str,
+}
+
+/// Stored cache payload envelope.
+@derive(std.Eq, std.Show, std.Json)
+pub struct CachedPayload {
+    pub format_version: u64,
+    pub vulnerabilities: Vec<CachedOsvVuln>,
+}
+
+/// Project `OsvVulnerability` into the versioned cache record.
+pub fn project_osv_vuln(v: OsvVulnerability) -> CachedOsvVuln {
+    CachedOsvVuln {
+        id: v.id.clone(),
+        summary: v.summary.clone(),
+        details: v.details.clone(),
+        modified: v.modified.clone(),
+        published: v.published.clone(),
+        withdrawn: v.withdrawn.clone(),
+        aliases: v.aliases.clone(),
+        references: v.references.clone(),
+        database_specific: v.database_specific.clone(),
+        severity: v.severity.clone(),
+    }
+}
+
+/// Restore a cached projection back into `OsvVulnerability`.
+pub fn restore_osv_vuln(c: CachedOsvVuln) -> OsvVulnerability {
+    OsvVulnerability {
+        id: c.id.clone(),
+        summary: c.summary.clone(),
+        details: c.details.clone(),
+        modified: c.modified.clone(),
+        published: c.published.clone(),
+        withdrawn: c.withdrawn.clone(),
+        aliases: c.aliases.clone(),
+        affected: [],
+        references: c.references.clone(),
+        database_specific: c.database_specific.clone(),
+        severity: c.severity.clone(),
+    }
+}
+
+priv fn hex_lower_digit(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+priv fn bytes_to_hex(digest: [u8; 32]) -> str {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0..32u64 {
+        let b = digest[i]
+        out.push_byte(hex_lower_digit(b >> 4u8))
+        out.push_byte(hex_lower_digit(b & 15u8))
+    }
+    out.to_str() ?? ""
+}
+
+/// Computes canonical cache key (BLAKE3 hex) and serialized identity JSON for a package + endpoint.
+pub fn build_cache_key(endpoint: str, pkg: PackageSpec) -> (str, str) {
+    let ident = CacheIdentity {
+        format_version: CACHE_FORMAT_VERSION,
+        source: "osv",
+        endpoint: endpoint.clone(),
+        ecosystem: "npm",
+        name: pkg.name.clone(),
+        version: pkg.version.clone(),
+    }
+    let identity_json = std.json.encode(ident)
+    let hash = std.hash.blake3(std.bytes.of_str(identity_json).view_of())
+    (bytes_to_hex(hash), identity_json)
+}
+
+/// Checks if a package version is an exact SemVer 2.0 string eligible for persistent caching.
+/// Rejects whitespace, leading `v`, ranges, wildcards, and non-SemVer protocol specs.
+pub fn is_version_cache_eligible(version: str) -> bool {
+    if version.is_empty() || version.trim() != version {
+        return false
+    }
+    (try parse_semver(version)).is_ok()
+}
+
+/// Validates that an OSV endpoint URL is eligible for persistent caching:
+/// must be `http://` or `https://` with no userinfo (`@`), query (`?`), or fragment (`#`),
+/// preserving path case and slash distinctions verbatim.
+pub fn is_endpoint_cache_eligible(endpoint: str) -> bool {
+    let rest: str = if endpoint.starts_with("https://") {
+        endpoint[8u64..endpoint.len()].clone()
+    } else if endpoint.starts_with("http://") {
+        endpoint[7u64..endpoint.len()].clone()
+    } else {
+        return false
+    }
+
+    if rest.is_empty() { return false }
+    if rest.contains("?") || rest.contains("#") { return false }
+
+    // Extract authority (before first '/') and reject any userinfo delimiter '@' or whitespace.
+    let auth_end = try { rest.find("/")? } catch { NotFound { .. } => rest.len() }
+    let authority = rest[0u64..auth_end].clone()
+    if authority.is_empty() || authority.contains("@") {
+        return false
+    }
+    for i in 0..authority.len() {
+        let b = authority.byte(i)
+        if b <= 32u8 { return false }
+    }
+    true
+}
+
+/// Returns true if transport-altering proxy or TLS-disable env vars require bypassing cache.
+pub fn has_untrusted_transport_env() -> bool needs { std.sys.Env } {
+    let proxy_vars: Vec<str> = [
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+        "http_proxy", "https_proxy", "all_proxy",
+    ]
+    for name in proxy_vars {
+        if std.sys.Env.var(name) is .Some(v) {
+            if !v.trim().is_empty() { return true }
+        }
+    }
+    if std.sys.Env.var("NODE_TLS_REJECT_UNAUTHORIZED") is .Some(v) {
+        if v.trim() == "0" { return true }
+    }
+    false
+}
+
+/// Resolves a global user-level cache directory outside any project checkout.
+/// Rejects relative `BUN_SCAN_CACHE_DIR` overrides or missing/relative home locations.
+pub fn resolve_cache_dir(mut warnings: Vec<str>) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("BUN_SCAN_CACHE_DIR") is .Some(raw_override) {
+        let trimmed = raw_override.trim()
+        if !trimmed.is_empty() {
+            if trimmed.starts_with("/") {
+                return Option.Some(trimmed)
+            }
+            warnings.push("Ignoring relative BUN_SCAN_CACHE_DIR \"$trimmed\"; persistent cache disabled")
+            return Option.None
+        }
+    }
+
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(xdg) {
+        let trimmed = xdg.trim()
+        if trimmed.starts_with("/") {
+            return Option.Some(std.path.join(trimmed, "bun-scan"))
+        }
+    }
+
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let trimmed = home.trim()
+        if trimmed.starts_with("/") {
+            return Option.Some(std.path.join(std.path.join(trimmed, ".cache"), "bun-scan"))
+        }
+    }
+
+    Option.None
+}
+
+/// Evaluates whether a cached timestamp is fresh at `now_ms` under `max_age_seconds`.
+/// Rejects negative timestamps, future timestamps (`started > now`), and expired (`now - started >= ttl`).
+pub fn is_cache_timestamp_fresh(query_started_at_ms: i64, now_ms: i64, max_age_seconds: u64) -> bool {
+    if query_started_at_ms < 0i64 || now_ms < 0i64 { return false }
+    if query_started_at_ms > now_ms { return false }
+    let ttl_ms = max_age_seconds.to_i64() * 1_000i64
+    (now_ms - query_started_at_ms) < ttl_ms
+}
+
+/// Checks if an incoming complete lookup should replace a resident row.
+/// Replaces if resident timestamp is invalid (negative or future) OR incoming is strictly newer.
+pub fn should_replace_resident(
+    resident_started_ms: i64,
+    incoming_started_ms: i64,
+    now_ms: i64,
+) -> bool {
+    if incoming_started_ms < 0i64 || incoming_started_ms > now_ms {
+        return false
+    }
+    let resident_invalid = resident_started_ms < 0i64 || resident_started_ms > now_ms
+    resident_invalid || incoming_started_ms > resident_started_ms
+}
+
+priv fn db_path_for(dir: str) -> str {
+    std.path.join(dir, CACHE_DB_FILENAME)
+}
+
+priv fn ensure_cache_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.set_busy_timeout(std.time.millis(50i64))
+    let _ = db.exec(
+        "CREATE TABLE IF NOT EXISTS osv_cache_v1 (cache_key TEXT PRIMARY KEY NOT NULL, identity TEXT NOT NULL, query_started_at_ms INTEGER NOT NULL, payload BLOB NOT NULL, accounted_bytes INTEGER NOT NULL)",
+    )?
+    let _ = db.exec(
+        "CREATE INDEX IF NOT EXISTS idx_osv_cache_v1_started ON osv_cache_v1 (query_started_at_ms)",
+    )?
+}
+
+priv fn val_to_str(v: bsqlite.OwnedVal) -> Option<str> {
+    match v {
+        .Text(bytes) => try std.text.from_utf8(bytes),
+        _ => Option.None,
+    }
+}
+
+priv fn val_to_i64(v: bsqlite.OwnedVal) -> Option<i64> {
+    match v {
+        .Int(n) => Option.Some(n),
+        _ => Option.None,
+    }
+}
+
+priv fn val_to_blob(v: bsqlite.OwnedVal) -> Option<Vec<u8>> {
+    match v {
+        .Blob(bytes) => Option.Some(bytes.clone()),
+        .Text(bytes) => Option.Some(bytes.clone()),
+        _ => Option.None,
+    }
+}
+
+/// Partitioned result of reading the persistent cache before querying OSV online.
+@derive(std.Eq, std.Show)
+pub struct CacheReadBatch {
+    pub hits: Vec<PackageLookup> = [],
+    pub misses: Vec<PackageSpec> = [],
+    pub warnings: Vec<str> = [],
+}
+
+/// Opens `cache-v1.sqlite` in a short read scope, validates freshness + identity + schema,
+/// closes the linear handle before returning, and partitions packages into fresh hits vs misses.
+pub fn cache_read_osv(
+    packages: Vec<PackageSpec>,
+    endpoint: str,
+    cache_cfg: CacheConfig,
+) -> CacheReadBatch needs { std.sys.Fs, std.sys.Clock } {
+    if packages.is_empty() || cache_cfg.mode is .Off | .Refresh {
+        return CacheReadBatch { hits: [], misses: packages.clone(), warnings: [] }
+    }
+    if !is_endpoint_cache_eligible(endpoint) {
+        return CacheReadBatch { hits: [], misses: packages.clone(), warnings: [] }
+    }
+    let dir = match cache_cfg.dir {
+        .Some(d) => d,
+        .None => return CacheReadBatch { hits: [], misses: packages.clone(), warnings: [] },
+    }
+
+    let db_path = db_path_for(dir)
+    let db_exists = try {
+        std.sys.Fs.exists(db_path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !db_exists {
+        return CacheReadBatch { hits: [], misses: packages.clone(), warnings: [] }
+    }
+
+    let warnings: Vec<str> = []
+    let hits: Vec<PackageLookup> = []
+    let misses: Vec<PackageSpec> = []
+    let now_ms = std.time.wall_ns() / 1_000_000i64
+
+    let open_res = try bsqlite.Database.open_rw(db_path)
+    match move open_res {
+        .Err(err) => {
+            warnings.push("OSV cache read disabled ($db_path): $err")
+            return CacheReadBatch { hits: [], misses: packages.clone(), warnings }
+        },
+        .Ok(db) => {
+            defer bsqlite.Database.close(move db)
+            db.set_busy_timeout(std.time.millis(50i64))
+
+            for pkg in packages {
+                if !is_version_cache_eligible(pkg.version) {
+                    misses.push(pkg.clone())
+                    continue
+                }
+                let (key, expected_identity) = build_cache_key(endpoint, pkg)
+                let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Text(std.bytes.of_str(key))]
+                let row_res = try db.query_params(
+                    "SELECT identity, query_started_at_ms, payload FROM osv_cache_v1 WHERE cache_key = ?1",
+                    params.view_of(),
+                )
+                match row_res {
+                    .Err(err) => {
+                        warnings.push("OSV cache query failed ($db_path): $err")
+                        misses.push(pkg.clone())
+                    },
+                    .Ok(rows) => {
+                        if rows.is_empty() {
+                            misses.push(pkg.clone())
+                            continue
+                        }
+                        let id_opt: Option<str> = match rows.cell(0u64, 0u64) {
+                            .Some(c) => val_to_str(c.to_owned()),
+                            .None => Option.None,
+                        }
+                        let ts_opt: Option<i64> = match rows.cell(0u64, 1u64) {
+                            .Some(c) => val_to_i64(c.to_owned()),
+                            .None => Option.None,
+                        }
+                        let blob_opt: Option<Vec<u8>> = match rows.cell(0u64, 2u64) {
+                            .Some(c) => val_to_blob(c.to_owned()),
+                            .None => Option.None,
+                        }
+
+                        match (id_opt, ts_opt, blob_opt) {
+                            (.Some(stored_ident), .Some(started_ms), .Some(blob)) => {
+                                if stored_ident != expected_identity ||
+                                   !is_cache_timestamp_fresh(started_ms, now_ms, cache_cfg.max_age_seconds) ||
+                                   blob.len() > CACHE_MAX_PAYLOAD_BYTES {
+                                    misses.push(pkg.clone())
+                                    continue
+                                }
+                                let decoded_opt: Option<CachedPayload> = try {
+                                    let text = std.text.from_utf8(blob)?
+                                    std.json.decode<CachedPayload>(text)?
+                                }
+                                match decoded_opt {
+                                    .Some(payload) if payload.format_version == CACHE_FORMAT_VERSION => {
+                                        let vulns: Vec<OsvVulnerability> = []
+                                        for cv in payload.vulnerabilities {
+                                            vulns.push(restore_osv_vuln(cv))
+                                        }
+                                        hits.push(PackageLookup.Complete {
+                                            package: pkg.clone(),
+                                            query_started_at_ms: started_ms,
+                                            vulnerabilities: move vulns,
+                                        })
+                                    },
+                                    _ => misses.push(pkg.clone()),
+                                }
+                            },
+                            _ => misses.push(pkg.clone()),
+                        }
+                    },
+                }
+            }
+        },
+    }
+
+    CacheReadBatch { hits, misses, warnings }
+}
+
+priv fn evict_if_over_budget(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sum_rows = db.query("SELECT COALESCE(SUM(accounted_bytes), 0) FROM osv_cache_v1")?
+    let total_bytes: i64 = match sum_rows.cell(0u64, 0u64) {
+        .Some(c) => val_to_i64(c.to_owned()) ?? 0i64,
+        .None => 0i64,
+    }
+    let cap = CACHE_MAX_TOTAL_BYTES.to_i64()
+    if total_bytes <= cap { return }
+
+    let candidates = db.query(
+        "SELECT cache_key, accounted_bytes FROM osv_cache_v1 ORDER BY query_started_at_ms ASC LIMIT 256",
+    )?
+    let remaining = total_bytes
+    for i in 0..candidates.len() {
+        if remaining <= cap { break }
+        let key_opt: Option<str> = match candidates.cell(i, 0u64) {
+            .Some(c) => val_to_str(c.to_owned()),
+            .None => Option.None,
+        }
+        let sz_opt: Option<i64> = match candidates.cell(i, 1u64) {
+            .Some(c) => val_to_i64(c.to_owned()),
+            .None => Option.None,
+        }
+        if key_opt is .Some(k) {
+            let del_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Text(std.bytes.of_str(k))]
+            let _ = db.exec_params("DELETE FROM osv_cache_v1 WHERE cache_key = ?1", del_params.view_of())?
+            remaining = remaining - (sz_opt ?? 0i64)
+        }
+    }
+}
+
+/// Persists ONLY `PackageLookup.Complete` entries in a short immediate transaction and closes
+/// the linear SQLite handle before returning. Never persists `Incomplete` results, never fails scans.
+pub fn cache_write_osv(
+    lookups: Vec<PackageLookup>,
+    endpoint: str,
+    cache_cfg: CacheConfig,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let warnings: Vec<str> = []
+    if lookups.is_empty() || cache_cfg.mode is .Off {
+        return warnings
+    }
+    if !is_endpoint_cache_eligible(endpoint) {
+        return warnings
+    }
+    let dir = match cache_cfg.dir {
+        .Some(d) => d,
+        .None => return warnings,
+    }
+
+    let now_ms = std.time.wall_ns() / 1_000_000i64
+
+    // Collect only complete, eligible, fresh, bounded payloads before touching disk.
+    let to_store: Vec<(str, str, i64, Vec<u8>, i64)> = []
+    for lookup in lookups {
+        match lookup {
+            .Incomplete { .. } => {}, // NEVER persist incomplete lookups!
+            .Complete { package, query_started_at_ms, vulnerabilities } => {
+                if !is_version_cache_eligible(package.version) { continue }
+                if !is_cache_timestamp_fresh(query_started_at_ms, now_ms, cache_cfg.max_age_seconds) {
+                    continue
+                }
+                let projected: Vec<CachedOsvVuln> = []
+                for v in vulnerabilities {
+                    projected.push(project_osv_vuln(v))
+                }
+                let payload_json = std.json.encode(CachedPayload {
+                    format_version: CACHE_FORMAT_VERSION,
+                    vulnerabilities: move projected,
+                })
+                let payload_bytes = std.bytes.of_str(payload_json)
+                if payload_bytes.len() > CACHE_MAX_PAYLOAD_BYTES { continue }
+
+                let (key, identity_json) = build_cache_key(endpoint, package)
+                let raw_size = key.len() + identity_json.len() + payload_bytes.len()
+                let accounted = std.num.max(raw_size, CACHE_MIN_ROW_BYTES).to_i64()
+                to_store.push((move key, move identity_json, query_started_at_ms, move payload_bytes, accounted))
+            },
+        }
+    }
+
+    if to_store.is_empty() {
+        return warnings
+    }
+
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { .. } => {
+            warnings.push("Failed to create OSV cache directory $dir")
+            return warnings
+        },
+    }
+
+    let db_path = db_path_for(dir)
+    let open_res = try bsqlite.Database.open_rw(db_path)
+    match move open_res {
+        .Err(err) => {
+            warnings.push("OSV cache write skipped ($db_path): $err")
+            return warnings
+        },
+        .Ok(db) => {
+            defer bsqlite.Database.close(move db)
+            let write_res: Result<(), bsqlite.Error> = try {
+                ensure_cache_schema(mut db)?
+                db.transaction_immediate<()> { mut tx =>
+                    for (key, identity_json, started_ms, payload_bytes, accounted) in to_store {
+                        let sel_params: Vec<bsqlite.OwnedVal> = [
+                            bsqlite.OwnedVal.Text(std.bytes.of_str(key)),
+                        ]
+                        let existing = tx.query_params(
+                            "SELECT query_started_at_ms FROM osv_cache_v1 WHERE cache_key = ?1",
+                            sel_params.view_of(),
+                        )?
+                        let allow_write = if existing.is_empty() {
+                            true
+                        } else {
+                            let res_ts = match existing.cell(0u64, 0u64) {
+                                .Some(c) => val_to_i64(c.to_owned()) ?? -1i64,
+                                .None => -1i64,
+                            }
+                            should_replace_resident(res_ts, started_ms, now_ms)
+                        }
+                        if allow_write {
+                            let up_params: Vec<bsqlite.OwnedVal> = [
+                                bsqlite.OwnedVal.Text(std.bytes.of_str(key)),
+                                bsqlite.OwnedVal.Text(std.bytes.of_str(identity_json)),
+                                bsqlite.OwnedVal.Int(started_ms),
+                                bsqlite.OwnedVal.Blob(payload_bytes.clone()),
+                                bsqlite.OwnedVal.Int(accounted),
+                            ]
+                            let _ = tx.exec_params(
+                                "INSERT OR REPLACE INTO osv_cache_v1 (cache_key, identity, query_started_at_ms, payload, accounted_bytes) VALUES (?1, ?2, ?3, ?4, ?5)",
+                                up_params.view_of(),
+                            )?
+                        }
+                    }
+                    evict_if_over_budget(mut tx)?
+                }?
+            }
+            if write_res is .Err(err) {
+                warnings.push("OSV cache write failed ($db_path): $err")
+            }
+        },
+    }
+
+    warnings
+}

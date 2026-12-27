@@ -1,0 +1,203 @@
+namespace bun_scan
+
+test "cold scan persists complete OSV lookup and warm scan makes zero HTTP requests" {
+    let body = r#"{"vulns":[{"id":"GHSA-CACHE-1","summary":"Cached bug","aliases":["CVE-2026-1001"],"database_specific":{"severity":"HIGH"}}]}"#
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(body) },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_000i64))
+        let pkgs: Vec<PackageSpec> = [PackageSpec { name: "lodash", version: "4.17.20" }]
+        let osv_cfg = OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64 }
+        let cache_cfg = CacheConfig {
+            mode: CacheMode.On,
+            dir: Option.Some("/tmp/bun-scan-cache"),
+            max_age_seconds: 3_600u64,
+        }
+
+        // Scan 1: cold miss -> 1 HTTP call
+        let cold = scan_packages_osv_cached(pkgs, osv_cfg, IgnoreConfig {}, cache_cfg)?
+        assert cold.cache_hits == 0u64
+        assert cold.cache_misses == 1u64
+        assert cold.advisories.len() == 1u64
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // Scan 2: warm hit -> ZERO additional HTTP calls!
+        std.sys.Clock.Test.advance(std.time.seconds(60i64))
+        let warm = scan_packages_osv_cached(pkgs, osv_cfg, IgnoreConfig {}, cache_cfg)?
+        assert warm.cache_hits == 1u64
+        assert warm.cache_misses == 0u64
+        assert warm.advisories.len() == 1u64
+        assert warm.advisories[0u64].id == "GHSA-CACHE-1"
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // Scan 3: changing ignore config re-evaluates on cached hit without network refresh!
+        let ignored = scan_packages_osv_cached(
+            pkgs,
+            osv_cfg,
+            IgnoreConfig { ids: ["CVE-2026-1001"] },
+            cache_cfg,
+        )?
+        assert ignored.cache_hits == 1u64
+        assert ignored.advisories.is_empty()
+        assert ignored.ignored.len() == 1u64
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "incomplete OSV lookup is NEVER persisted and is retried on next scan" {
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: http.StubReply.Ok { status: 503u16, body: std.bytes.of_str("down") },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_000i64))
+        let pkgs: Vec<PackageSpec> = [PackageSpec { name: "flaky", version: "1.0.0" }]
+        let osv_cfg = OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64 }
+        let cache_cfg = CacheConfig {
+            mode: CacheMode.On,
+            dir: Option.Some("/tmp/bun-scan-cache-incomplete"),
+            max_age_seconds: 3_600u64,
+        }
+
+        // First scan fails in lenient mode -> must NOT persist empty result!
+        let first = scan_packages_osv_cached(pkgs, osv_cfg, IgnoreConfig {}, cache_cfg)?
+        assert first.incomplete_packages == 1u64
+        assert first.advisories.is_empty()
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // Service recovers; second scan MUST hit network and find the real vulnerability!
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: Option.Some(http.Method.Post),
+            matcher: http.StubMatch.Exact { path: "/v1/query" },
+            reply: http.StubReply.Ok {
+                status: 200u16,
+                body: std.bytes.of_str(r#"{"vulns":[{"id":"GHSA-RECOVERED","summary":"Real bug","database_specific":{"severity":"CRITICAL"}}]}"#),
+            },
+        })
+        let second = scan_packages_osv_cached(pkgs, osv_cfg, IgnoreConfig {}, cache_cfg)?
+        assert second.cache_hits == 0u64
+        assert second.complete_packages == 1u64
+        assert second.advisories.len() == 1u64
+        assert second.advisories[0u64].id == "GHSA-RECOVERED"
+        assert http.ClientStubCtrl.request_count() == 2u64
+    }
+}
+
+test "cache enforces exact TTL boundary, refresh mode, future timestamp rejection, and endpoint isolation" {
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("{}") },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        std.sys.Clock.Test.advance(std.time.seconds(5_000i64))
+        let pkgs: Vec<PackageSpec> = [PackageSpec { name: "clean", version: "2.0.0" }]
+        let osv_a = OsvConfig { api_base_url: "https://a.osv.test/v1", max_retries: 0u64 }
+        let osv_b = OsvConfig { api_base_url: "https://b.osv.test/v1", max_retries: 0u64 }
+        let cache_cfg = CacheConfig {
+            mode: CacheMode.On,
+            dir: Option.Some("/tmp/bun-scan-cache-ttl"),
+            max_age_seconds: 60u64,
+        }
+
+        // Cold clean empty result is cached!
+        let r1 = scan_packages_osv_cached(pkgs, osv_a, IgnoreConfig {}, cache_cfg)?
+        assert r1.complete_packages == 1u64
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // Different endpoint does NOT share cache entry!
+        let r_other = scan_packages_osv_cached(pkgs, osv_b, IgnoreConfig {}, cache_cfg)?
+        assert r_other.cache_hits == 0u64
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // At +59s -> still fresh on endpoint A (0 new requests)
+        std.sys.Clock.Test.advance(std.time.seconds(59i64))
+        let r_fresh = scan_packages_osv_cached(pkgs, osv_a, IgnoreConfig {}, cache_cfg)?
+        assert r_fresh.cache_hits == 1u64
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // At +60s (exact TTL boundary) -> expired -> fetches online!
+        std.sys.Clock.Test.advance(std.time.seconds(1i64))
+        let r_exp = scan_packages_osv_cached(pkgs, osv_a, IgnoreConfig {}, cache_cfg)?
+        assert r_exp.cache_hits == 0u64
+        assert http.ClientStubCtrl.request_count() == 3u64
+
+        // Refresh mode skips cache read even while fresh and re-fetches!
+        let refresh_cfg = CacheConfig {
+            mode: CacheMode.Refresh,
+            dir: Option.Some("/tmp/bun-scan-cache-ttl"),
+            max_age_seconds: 60u64,
+        }
+        let r_ref = scan_packages_osv_cached(pkgs, osv_a, IgnoreConfig {}, refresh_cfg)?
+        assert r_ref.cache_hits == 0u64
+        assert http.ClientStubCtrl.request_count() == 4u64
+    }
+}
+
+test "cache eligibility rejects auth URLs, non-exact versions, relative dirs, and proxy env" {
+    assert is_endpoint_cache_eligible("https://api.osv.dev/v1")
+    assert is_endpoint_cache_eligible("http://127.0.0.1:8080/v1/")
+    assert !is_endpoint_cache_eligible("https://user:pass@api.osv.dev/v1")
+    assert !is_endpoint_cache_eligible("https://:@api.osv.dev/v1")
+    assert !is_endpoint_cache_eligible("https://api.osv.dev/v1?foo=bar")
+    assert !is_endpoint_cache_eligible("https://api.osv.dev/v1#frag")
+    assert !is_endpoint_cache_eligible("file:///tmp/osv")
+
+    assert is_version_cache_eligible("1.2.3")
+    assert is_version_cache_eligible("1.2.3-alpha.1+build.42")
+    assert !is_version_cache_eligible("^1.2.3")
+    assert !is_version_cache_eligible("v1.2.3")
+    assert !is_version_cache_eligible(" 1.2.3 ")
+    assert !is_version_cache_eligible("workspace:*")
+
+    // Exact newer-only upsert & invalid future-resident recovery
+    assert should_replace_resident(100i64, 200i64, 300i64)
+    assert !should_replace_resident(200i64, 200i64, 300i64) // equal keeps existing
+    assert !should_replace_resident(200i64, 150i64, 300i64) // older never overwrites newer
+    assert should_replace_resident(9999i64, 250i64, 300i64) // future-dated resident replaced after clock rollback!
+
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BUN_SCAN_CACHE_DIR", "relative/path")
+        let warns: Vec<str> = []
+        assert resolve_cache_dir(mut warns).is_none()
+        assert warns.len() == 1u64
+
+        std.sys.Env.Test.set("HTTPS_PROXY", "http://proxy.internal:3128")
+        assert has_untrusted_transport_env()
+    }
+}

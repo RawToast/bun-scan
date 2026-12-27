@@ -23,6 +23,8 @@ test "multi-source both runs OSV and npm in parallel and deduplicates overlappin
 
     provide {
         std.sys.Clock.Test,
+        std.sys.MemFs,
+        std.sys.Env.Test,
         std.tasks.PoolTasks,
         http.Client.Stub(move stub),
     } {
@@ -61,6 +63,8 @@ test "multi-source lenient mode preserves surviving source when one source fails
 
     provide {
         std.sys.Clock.Test,
+        std.sys.MemFs,
+        std.sys.Env.Test,
         std.tasks.PoolTasks,
         http.Client.Stub(move stub),
     } {

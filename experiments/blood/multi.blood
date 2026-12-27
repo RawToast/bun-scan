@@ -5,9 +5,9 @@ priv fn run_one_source(
     kind: SourceKind,
     packages: Vec<PackageSpec>,
     app_cfg: AppConfig,
-) -> Result<ScanReport, ScanError> needs { http.Client, std.sys.Clock } {
+) -> Result<ScanReport, ScanError> needs { http.Client, std.sys.Clock, std.sys.Fs } {
     match kind {
-        .Osv => try scan_packages_osv(packages, app_cfg.osv, app_cfg.ignore),
+        .Osv => try scan_packages_osv_cached(packages, app_cfg.osv, app_cfg.ignore, app_cfg.cache),
         .Npm => try scan_packages_npm(
             packages,
             app_cfg.npm,
@@ -15,7 +15,7 @@ priv fn run_one_source(
             app_cfg.fail_on_scanner_error,
             app_cfg.osv.max_retries,
         ),
-        .Both => try scan_packages_osv(packages, app_cfg.osv, app_cfg.ignore),
+        .Both => try scan_packages_osv_cached(packages, app_cfg.osv, app_cfg.ignore, app_cfg.cache),
     }
 }
 
@@ -24,9 +24,9 @@ priv fn run_one_source(
 pub fn scan_packages_multi(
     packages: Vec<PackageSpec>,
     app_cfg: AppConfig,
-) -> ScanReport needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { ScanError } {
+) -> ScanReport needs { http.Client, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { ScanError } {
     match app_cfg.source {
-        .Osv => return scan_packages_osv(packages, app_cfg.osv, app_cfg.ignore)?,
+        .Osv => return scan_packages_osv_cached(packages, app_cfg.osv, app_cfg.ignore, app_cfg.cache)?,
         .Npm => return scan_packages_npm(
             packages,
             app_cfg.npm,
@@ -48,6 +48,8 @@ pub fn scan_packages_multi(
     let combined_warnings: Vec<str> = []
     let complete_sum: u64 = 0u64
     let incomplete_sum: u64 = 0u64
+    let cache_hits: u64 = 0u64
+    let cache_misses: u64 = 0u64
     let failed_sources: Vec<str> = []
 
     for i in 0..results.len() {
@@ -56,6 +58,10 @@ pub fn scan_packages_multi(
             .Ok(rep) => {
                 complete_sum = complete_sum + rep.complete_packages
                 incomplete_sum = incomplete_sum + rep.incomplete_packages
+                if i == 0u64 {
+                    cache_hits = rep.cache_hits
+                    cache_misses = rep.cache_misses
+                }
                 for a in rep.advisories {
                     combined_advisories.push(a.clone())
                 }
@@ -91,5 +97,7 @@ pub fn scan_packages_multi(
         warnings: combined_warnings,
         complete_packages: complete_sum,
         incomplete_packages: incomplete_sum,
+        cache_hits,
+        cache_misses,
     }
 }
