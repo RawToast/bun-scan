@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { createMultiSourceScanner } from "../../../packages/scanner/src/sources/multi.ts"
-import { createNpmSource } from "../../../packages/source-npm/src/index.ts"
-import { createOSVSource } from "../../../packages/source-osv/src/index.ts"
-import { array, object, optional, record, string } from "../../../packages/validate/src/index.ts"
+import { createMultiSourceScanner } from "../../packages/scanner/src/sources/multi.ts"
+import { createNpmSource } from "../../packages/source-npm/src/index.ts"
+import { createOSVSource } from "../../packages/source-osv/src/index.ts"
+import { array, object, optional, record, string } from "../../packages/validate/src/index.ts"
 import { createBloodScanner } from "./scanner.ts"
 
 const SingleQuerySchema = object({

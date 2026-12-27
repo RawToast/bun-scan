@@ -1,7 +1,7 @@
 {
   // This file is JSONC: fallow reads these comments; generic JSON tools may not.
   "$schema": "./node_modules/fallow/schema.json",
-  "entry": ["src/index.ts", "src/client.ts"],
+  "entry": ["src/index.ts", "src/client.ts", "blood/bun-shim/scanner.ts"],
   "workspaces": {
     "patterns": ["packages/*"]
   },

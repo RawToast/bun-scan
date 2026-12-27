@@ -12,6 +12,23 @@ test "parse_package_spec handles scoped and unscoped packages" {
     assert (try parse_package_spec("trailing@")).is_err()
 }
 
+test "run_cli prints package version on --version" {
+    let stub = http.ClientStubConfig {}
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        std.tasks.PoolTasks,
+        http.Client.Stub(move stub),
+    } {
+        let code = run_cli(["--version"])
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.trim() == "bun-scan ${VERSION}"
+    }
+}
+
 test "run_cli loads .bun-scan.json, respects bunReportWarnings, and scans package.json" {
     let manifest = r#"{"dependencies":{"lodash":"^4.17.20"},"devDependencies":{"local":"workspace:*"}}"#
     let cfg_json = r#"{"bunReportWarnings":false,"ignore":["GHSA-IGNORED"],"osv":{"apiBaseUrl":"https://osv.test/v1"}}"#

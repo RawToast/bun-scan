@@ -1,6 +1,6 @@
 # bun-scan (Blood) Parity & Experiment Checklist
 
-Living checklist for the Blood rewrite experiment in `experiments/blood/`, mapped against the TypeScript implementation and project backlog (`docs/scanner-improvements.md`, `docs/global-cache-plan.md`).
+Living checklist for the Blood implementation in `blood/`, mapped against the TypeScript implementation and project backlog (`docs/scanner-improvements.md`, `docs/global-cache-plan.md`).
 
 ## Done (v0 Prototype)
 

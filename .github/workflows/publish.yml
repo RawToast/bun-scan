@@ -86,13 +86,16 @@ jobs:
       - name: Determine npm tag
         id: npm-tag
         run: |
+          set -euo pipefail
           VERSION="$(node -p "require('./packages/scanner/package.json').version")"
-          if [[ "$VERSION" == *"-alpha"* ]]; then
-            echo "tag=alpha" >> "$GITHUB_OUTPUT"
-          elif [[ "$VERSION" == *"-beta"* ]]; then
-            echo "tag=beta" >> "$GITHUB_OUTPUT"
-          elif [[ "$VERSION" == *"-rc"* ]]; then
-            echo "tag=rc" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *"-"* ]]; then
+            PRERELEASE="${VERSION#*-}"
+            TAG="${PRERELEASE%%.*}"
+            if [[ ! "$TAG" =~ ^[a-z][a-z0-9-]*$ ]]; then
+              echo "Refusing to publish prerelease $VERSION with invalid dist-tag: $TAG"
+              exit 1
+            fi
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           else
             echo "tag=latest" >> "$GITHUB_OUTPUT"
           fi
