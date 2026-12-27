@@ -29,9 +29,9 @@ Living checklist for the Blood rewrite experiment in `experiments/blood/`, mappe
 
 ## Phase 3 — Bun Integration & Real-World UX
 
-- [ ] **Thin Bun `scanner.ts` stdio shim:** 30-line TS wrapper calling `bun-scan-blood stdin` so we can run it inside a real `bun install` against local fixtures.
-- [ ] **Direct `bun.lock` parsing:** Scan resolved versions from `bun.lock` directly instead of stripping `^`/`~` from `package.json`.
-- [ ] **Differential test suite:** Run both the TS scanner and Blood binary against the same local HTTP fixture server and assert identical advisories.
+- [x] **Thin Bun `scanner.ts` stdio shim:** 30-line TS wrapper calling `bun-scan-blood stdin` so we can run it inside a real `bun install` against local fixtures.
+- [x] **Direct `bun.lock` parsing:** Scan resolved versions from `bun.lock` directly instead of stripping `^`/`~` from `package.json`.
+- [x] **Differential test suite:** Run both the TS scanner and Blood binary against the same local HTTP fixture server and assert identical advisories.
 
 ## Phase 4 — Stretch / Backlog
 

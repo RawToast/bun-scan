@@ -1,0 +1,36 @@
+namespace bun_scan
+
+test "normalize_jsonc strips comments and trailing commas while preserving strings" {
+    let jsonc = r#"{
+  // top comment
+  "url": "https://example.com/a, ] /* keep */",
+  "items": [1, 2,], /* block comment */
+}"#
+    let normalized = normalize_jsonc(jsonc)
+    let parsed = std.json.decode<std.json.Value>(normalized)?
+    assert parsed is .Object { .. }
+}
+
+test "parse_bun_lock extracts resolved registry packages and skips workspaces" {
+    let lock_text = r#"{
+  "lockfileVersion": 2,
+  "workspaces": {
+    "": {
+      "name": "demo",
+    },
+  },
+  "packages": {
+    "@repo/core": ["@repo/core@workspace:packages/core"],
+    "lodash": ["lodash@4.17.20", "", {}, "sha512-abc"],
+    "@babel/core": ["@babel/core@7.24.0", "", {}, "sha512-def"],
+    "nested/lodash": ["lodash@4.17.20", "", {}, "sha512-abc"],
+    "nested/older": ["lodash@4.17.15", "", {}, "sha512-ghi"],
+  },
+}"#
+
+    let pkgs = parse_bun_lock(lock_text)?
+    assert pkgs.len() == 3u64
+    assert pkgs.contains(PackageSpec { name: "lodash", version: "4.17.20" })
+    assert pkgs.contains(PackageSpec { name: "lodash", version: "4.17.15" })
+    assert pkgs.contains(PackageSpec { name: "@babel/core", version: "7.24.0" })
+}

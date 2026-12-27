@@ -165,7 +165,7 @@ priv fn format_report_text(scanned: u64, report: ScanReport) -> str {
 }
 
 priv fn usage_text() -> str {
-    "bun-scan (Blood prototype)\n\nUsage:\n  bun_scan test <pkg@version> [pkg@version...]\n  bun_scan scan <package.json>\n  bun_scan match <vulns.json> <pkg@version> [pkg@version...]\n  bun_scan stdin\n  bun_scan --help\n\nOptions:\n  --source <src>     Vulnerability source: osv, npm, both\n  --json             Output JSON array of advisories\n  --strict           Fail on scanner/network errors\n  --no-batch         Use /v1/query instead of /v1/querybatch\n  --api-url <url>    Override OSV API base URL\n  --registry <url>   Override npm registry URL\n  --config-dir <dir> Directory to search for .bun-scan.json\n"
+    "bun-scan (Blood prototype)\n\nUsage:\n  bun_scan test <pkg@version> [pkg@version...]\n  bun_scan scan <package.json|bun.lock>\n  bun_scan lock <bun.lock>\n  bun_scan match <vulns.json> <pkg@version> [pkg@version...]\n  bun_scan stdin\n  bun_scan --help\n\nOptions:\n  --source <src>          Vulnerability source: osv, npm, both\n  --json                  Output JSON array of advisories\n  --strict                Fail on scanner/network errors\n  --no-batch              Use /v1/query instead of /v1/querybatch\n  --api-url <url>         Override OSV API base URL\n  --registry <url>        Override npm registry URL\n  --config-dir <dir>      Directory to search for .bun-scan.json\n  --max-retries <n>       Override retry count (default: 2)\n  --allow-insecure-local  Allow plain HTTP and private/loopback IPs (local mirrors/tests)\n"
 }
 
 /// Core CLI runner taking explicit args and using Blood effects (`Env`, `Fs`, `Stdio`, `Clock`, `Tasks`, `http.Client`).
@@ -183,6 +183,7 @@ pub fn run_cli(
     let cli_api_url: Option<str> = Option.None
     let cli_registry_url: Option<str> = Option.None
     let cli_source: Option<SourceKind> = Option.None
+    let cli_max_retries: Option<u64> = Option.None
     let config_dir = "."
     let positionals: Vec<str> = []
 
@@ -233,6 +234,22 @@ pub fn run_cli(
             }
             i = i + 1u64
             config_dir = args[i].clone()
+        } else if arg == "--max-retries" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("error: --max-retries requires a number")
+                return 2u8
+            }
+            i = i + 1u64
+            let parsed_r: Option<u64> = try std.num.parse_u64(args[i])
+            match parsed_r {
+                .Some(n) => cli_max_retries = Option.Some(n),
+                .None => {
+                    std.sys.Stdio.eprintln("error: invalid --max-retries value: ${args[i]}")
+                    return 2u8
+                },
+            }
+        } else if arg == "--allow-insecure-local" {
+            // Handled in main() when selecting transport layer.
         } else {
             positionals.push(arg.clone())
         }
@@ -267,6 +284,9 @@ pub fn run_cli(
     }
     if cli_source is .Some(s) {
         app_cfg.source = s
+    }
+    if cli_max_retries is .Some(r) {
+        app_cfg.osv.max_retries = r
     }
 
     let cmd = positionals[0u64]
@@ -333,9 +353,19 @@ pub fn run_cli(
             out
         } else if cmd == "scan" {
             if positionals.len() < 2u64 {
-                fail ScanError.InvalidConfig { detail: "no package.json path specified" }
+                fail ScanError.InvalidConfig { detail: "no package.json or bun.lock path specified" }
             }
-            load_packages_from_manifest(positionals[1u64])?
+            let target = positionals[1u64]
+            if target.ends_with(".lock") {
+                load_packages_from_bun_lock(target)?
+            } else {
+                load_packages_from_manifest(target)?
+            }
+        } else if cmd == "lock" {
+            if positionals.len() < 2u64 {
+                fail ScanError.InvalidConfig { detail: "no bun.lock path specified" }
+            }
+            load_packages_from_bun_lock(positionals[1u64])?
         } else if cmd == "stdin" {
             json_output = true
             let raw_bytes = try {
@@ -397,16 +427,44 @@ pub fn run_cli(
 }
 
 pub fn main() -> u8 {
-    provide {
-        http.Client.Host,
-        http.Client.DefaultHeader("User-Agent", "bun-scan-blood/0.1.0"),
-        http.Client.Decompress(32u64 * 1024u64 * 1024u64),
-    } {
-        let all_args = std.os.args()
-        let cli_args: Vec<str> = []
-        for a in all_args {
-            cli_args.push(a.clone())
+    let allow_insecure_local = provide { std.sys.Host } {
+        let env_opt = parse_env_bool("BUN_SCAN_ALLOW_INSECURE_LOCAL") ?? false
+        let args = std.os.args()
+        env_opt || args.contains("--allow-insecure-local")
+    }
+
+    if allow_insecure_local {
+        let reactor_cfg = http.ClientReactorConfig {
+            allow_http: true,
+            allow_private_ips: true,
         }
-        run_cli(cli_args)
+        provide {
+            std.sys.Host,
+            std.tasks.PoolTasks,
+            http.DnsLookup,
+            http.Client.Reactor(reactor_cfg),
+            http.Client.DefaultHeader("User-Agent", "bun-scan-blood/0.1.0"),
+            http.Client.Decompress(32u64 * 1024u64 * 1024u64),
+        } {
+            let all_args = std.os.args()
+            let cli_args: Vec<str> = []
+            for a in all_args {
+                cli_args.push(a.clone())
+            }
+            run_cli(cli_args)
+        }
+    } else {
+        provide {
+            http.Client.Host,
+            http.Client.DefaultHeader("User-Agent", "bun-scan-blood/0.1.0"),
+            http.Client.Decompress(32u64 * 1024u64 * 1024u64),
+        } {
+            let all_args = std.os.args()
+            let cli_args: Vec<str> = []
+            for a in all_args {
+                cli_args.push(a.clone())
+            }
+            run_cli(cli_args)
+        }
     }
 }

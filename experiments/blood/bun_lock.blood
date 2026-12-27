@@ -1,0 +1,168 @@
+namespace bun_scan
+
+/// Parsed subset of Bun's `bun.lock` lockfile.
+@derive(std.Eq, std.Show, std.Json)
+priv struct BunLockFile {
+    @std.Json(rename: "lockfileVersion", omit_empty)
+    lockfile_version: Option<u64> = Option.None,
+    packages: Map<str, Vec<std.json.Value>> = Map.new<str, Vec<std.json.Value>>(),
+}
+
+/// Strips `//` line comments, `/* */` block comments, and trailing commas before `}` or `]`
+/// while preserving JSON string literals and escape sequences intact.
+pub fn normalize_jsonc(raw: str) -> str {
+    let n = raw.len()
+    let no_comments = std.bytes.Bytes.with_capacity(n)
+    let in_str = false
+    let escape = false
+    let i: u64 = 0u64
+
+    while i < n {
+        let b = raw.byte(i)
+        if in_str {
+            no_comments.push_byte(b)
+            if escape {
+                escape = false
+            } else if b == 92u8 { // '\'
+                escape = true
+            } else if b == 34u8 { // '"'
+                in_str = false
+            }
+            i = i + 1u64
+            continue
+        }
+
+        if b == 34u8 {
+            in_str = true
+            no_comments.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+
+        // Line comment `//`
+        if b == 47u8 && i + 1u64 < n && raw.byte(i + 1u64) == 47u8 {
+            i = i + 2u64
+            while i < n && raw.byte(i) != 10u8 {
+                i = i + 1u64
+            }
+            continue
+        }
+
+        // Block comment `/* ... */`
+        if b == 47u8 && i + 1u64 < n && raw.byte(i + 1u64) == 42u8 {
+            i = i + 2u64
+            while i + 1u64 < n && !(raw.byte(i) == 42u8 && raw.byte(i + 1u64) == 47u8) {
+                i = i + 1u64
+            }
+            if i + 1u64 < n { i = i + 2u64 } else { i = n }
+            continue
+        }
+
+        no_comments.push_byte(b)
+        i = i + 1u64
+    }
+
+    // Second pass: drop trailing commas immediately followed by whitespace and `}` or `]`.
+    let clean = no_comments.to_str() ?? raw.clone()
+    let m = clean.len()
+    let out = std.bytes.Bytes.with_capacity(m)
+    in_str = false
+    escape = false
+    let j: u64 = 0u64
+
+    while j < m {
+        let b = clean.byte(j)
+        if in_str {
+            out.push_byte(b)
+            if escape {
+                escape = false
+            } else if b == 92u8 {
+                escape = true
+            } else if b == 34u8 {
+                in_str = false
+            }
+            j = j + 1u64
+            continue
+        }
+
+        if b == 34u8 {
+            in_str = true
+            out.push_byte(b)
+            j = j + 1u64
+            continue
+        }
+
+        if b == 44u8 { // ','
+            let look = j + 1u64
+            while look < m {
+                let lb = clean.byte(look)
+                if lb == 32u8 || lb == 9u8 || lb == 10u8 || lb == 13u8 {
+                    look = look + 1u64
+                } else {
+                    break
+                }
+            }
+            if look < m && (clean.byte(look) == 125u8 || clean.byte(look) == 93u8) { // '}' or ']'
+                j = j + 1u64
+                continue
+            }
+        }
+
+        out.push_byte(b)
+        j = j + 1u64
+    }
+
+    out.to_str() ?? clean
+}
+
+priv fn is_non_registry_spec(version: str) -> bool {
+    version.is_empty() ||
+    version.starts_with("workspace:") ||
+    version.starts_with("file:") ||
+    version.starts_with("link:") ||
+    version.starts_with("portal:") ||
+    version.starts_with("github:") ||
+    version.starts_with("git+") ||
+    version.starts_with("http://") ||
+    version.starts_with("https://")
+}
+
+/// Parses resolved npm packages directly from `bun.lock` text (JSONC).
+pub fn parse_bun_lock(raw: str) -> Vec<PackageSpec> fails { ScanError } {
+    let normalized = normalize_jsonc(raw)
+    let lock = try {
+        std.json.decode<BunLockFile>(normalized)?
+    } catch {
+        _ => fail ScanError.Decode { path: "bun.lock", detail: "invalid bun.lock JSONC" },
+    }
+
+    let seen = Set.new<str>()
+    let out: Vec<PackageSpec> = []
+
+    lock.packages.for_each { _, tuple =>
+        if tuple.is_empty() { return }
+        if tuple[0u64] is .Str { value: spec_str } {
+            let parsed_res = try parse_package_spec(spec_str)
+            if parsed_res is .Ok(pkg) {
+                if !is_non_registry_spec(pkg.version) {
+                    let key = "${pkg.name.len()}:${pkg.name}:${pkg.version}"
+                    if seen.insert(move key) {
+                        out.push(move pkg)
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Reads and parses a `bun.lock` file through Blood's `std.sys.Fs` effect.
+pub fn load_packages_from_bun_lock(path: str) -> Vec<PackageSpec> needs { std.sys.Fs } fails { ScanError } {
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        _ => fail ScanError.InvalidConfig { detail: "failed to read $path" },
+    }
+    parse_bun_lock(raw)?
+}
