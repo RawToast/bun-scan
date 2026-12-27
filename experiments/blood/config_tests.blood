@@ -1,0 +1,85 @@
+namespace bun_scan
+
+test "load_config merges defaults, env, and file with strict escape hatch" {
+    let cfg_json = r#"{"source":"both","bunReportWarnings":false,"failOnScannerError":false,"ignore":["CVE-2020-0001"],"packages":{"lodash":{"vulnerabilities":["GHSA-1111"],"until":"2030-01-01","reason":"dev only"}},"osv":{"apiBaseUrl":"https://file.osv.test/v1","timeoutMs":12000}}"#
+
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+    } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/.bun-scan.json", cfg_json)?
+        std.sys.Env.Test.set("OSV_API_BASE_URL", "https://env.osv.test/v1")
+        std.sys.Env.Test.set("BUN_SCAN_FAIL_ON_SCANNER_ERROR", "true")
+
+        let res = load_config("/repo")?
+        assert res.warnings.is_empty()
+        assert res.loaded_from == Option.Some("/repo/.bun-scan.json")
+        assert res.config.source is .Both
+        assert !res.config.bun_report_warnings
+        // File overrides env for apiBaseUrl...
+        assert res.config.osv.api_base_url == "https://file.osv.test/v1"
+        assert res.config.osv.timeout_ms == 12_000u64
+        // ...but BUN_SCAN_FAIL_ON_SCANNER_ERROR env var overrides file!
+        assert res.config.fail_on_scanner_error
+        assert res.config.osv.fail_on_scanner_error
+        assert res.config.ignore.ids.contains("CVE-2020-0001")
+    }
+}
+
+test "load_config fails on malformed JSON only in strict bootstrap mode" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+    } {
+        std.sys.Fs.make_dir_all("/bad")?
+        std.sys.write_text("/bad/.bun-scan.json", "{ not valid json")?
+
+        let lenient = load_config("/bad")?
+        assert lenient.loaded_from is .None
+        assert lenient.warnings.len() == 1u64
+
+        std.sys.Env.Test.set("BUN_SCAN_FAIL_ON_SCANNER_ERROR", "true")
+        let strict_res = try load_config("/bad")
+        assert strict_res is .Err(.InvalidConfig { .. })
+    }
+}
+
+test "check_ignore enforces package rules, alias matching, and clock-driven expiry" {
+    let rules = Map.new<str, IgnorePackageRule>()
+    rules.insert("lodash", IgnorePackageRule {
+        vulnerabilities: ["CVE-2021-23337"],
+        until: Option.Some("1970-01-02"), // 86400s after Unix epoch
+        reason: Option.Some("accepted risk"),
+    })
+    rules.insert("bad-date", IgnorePackageRule {
+        vulnerabilities: ["GHSA-9999"],
+        until: Option.Some("2026-02-30"),
+    })
+
+    let ignore = IgnoreConfig {
+        ids: ["GHSA-GLOBAL"],
+        packages: move rules,
+    }
+
+    provide { std.sys.Clock.Test } {
+        // Clock starts at 1970-01-01T00:00:00Z -> before 1970-01-02
+        let global_hit = check_ignore("GHSA-X", ["GHSA-GLOBAL"], "anything", ignore)
+        assert global_hit is .Ignored { .. }
+
+        let active = check_ignore("GHSA-35jh", ["CVE-2021-23337"], "lodash", ignore)
+        assert active == IgnoreDecision.Ignored {
+            reason: "package rule: accepted risk",
+            missing_reason: false,
+        }
+
+        // Advance clock past 1970-01-02 -> rule expires!
+        std.sys.Clock.Test.advance(std.time.seconds(100_000i64))
+        let expired = check_ignore("GHSA-35jh", ["CVE-2021-23337"], "lodash", ignore)
+        assert expired is .Keep
+
+        // Invalid calendar date (Feb 30) reported cleanly instead of ignoring
+        let bad = check_ignore("GHSA-9999", [], "bad-date", ignore)
+        assert bad is .InvalidExpiry { .. }
+    }
+}

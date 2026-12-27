@@ -1,0 +1,669 @@
+namespace bun_scan
+
+/// Validated CVSS v4.0 mandatory base metrics (after validating any optional metrics in the vector).
+@derive(Copy, std.Eq, std.Show)
+priv struct Cvss4Base {
+    av: u8, // 0=N, 1=A, 2=L, 3=P
+    ac: u8, // 0=L, 1=H
+    at: u8, // 0=N, 1=P
+    pr: u8, // 0=N, 1=L, 2=H
+    ui: u8, // 0=N, 1=P, 2=A
+    vc: u8, // 0=H, 1=L, 2=N
+    vi: u8, // 0=H, 1=L, 2=N
+    va: u8, // 0=H, 1=L, 2=N
+    sc: u8, // 0=H, 1=L, 2=N
+    si: u8, // 1=H, 2=L, 3=N (0=S reserved for MSI)
+    sa: u8, // 1=H, 2=L, 3=N (0=S reserved for MSA)
+}
+
+priv fn optional_metric_order(key: str) -> Option<u64> {
+    match key {
+        "E" => Option.Some(0u64),
+        "CR" => Option.Some(1u64),
+        "IR" => Option.Some(2u64),
+        "AR" => Option.Some(3u64),
+        "MAV" => Option.Some(4u64),
+        "MAC" => Option.Some(5u64),
+        "MAT" => Option.Some(6u64),
+        "MPR" => Option.Some(7u64),
+        "MUI" => Option.Some(8u64),
+        "MVC" => Option.Some(9u64),
+        "MVI" => Option.Some(10u64),
+        "MVA" => Option.Some(11u64),
+        "MSC" => Option.Some(12u64),
+        "MSI" => Option.Some(13u64),
+        "MSA" => Option.Some(14u64),
+        "S" => Option.Some(15u64),
+        "AU" => Option.Some(16u64),
+        "R" => Option.Some(17u64),
+        "V" => Option.Some(18u64),
+        "RE" => Option.Some(19u64),
+        "U" => Option.Some(20u64),
+        _ => Option.None,
+    }
+}
+
+priv fn is_valid_optional_value(key: str, val: str) -> bool {
+    match key {
+        "E" => val == "X" || val == "A" || val == "P" || val == "U",
+        "CR" | "IR" | "AR" => val == "X" || val == "H" || val == "M" || val == "L",
+        "MAV" => val == "X" || val == "N" || val == "A" || val == "L" || val == "P",
+        "MAC" => val == "X" || val == "L" || val == "H",
+        "MAT" => val == "X" || val == "N" || val == "P",
+        "MPR" => val == "X" || val == "N" || val == "L" || val == "H",
+        "MUI" => val == "X" || val == "N" || val == "P" || val == "A",
+        "MVC" | "MVI" | "MVA" | "MSC" => val == "X" || val == "H" || val == "L" || val == "N",
+        "MSI" | "MSA" => val == "X" || val == "S" || val == "H" || val == "L" || val == "N",
+        "S" => val == "X" || val == "N" || val == "P",
+        "AU" => val == "X" || val == "N" || val == "Y",
+        "R" => val == "X" || val == "A" || val == "U" || val == "I",
+        "V" => val == "X" || val == "D" || val == "C",
+        "RE" => val == "X" || val == "L" || val == "M" || val == "H",
+        "U" => val == "X" || val == "Clear" || val == "Green" || val == "Amber" || val == "Red",
+        _ => false,
+    }
+}
+
+priv fn parse_kv(part: str, raw: str) -> (str, str) fails { BadCvss } {
+    let colon = try { part.find(":")? } catch { NotFound { .. } => fail BadCvss { raw: raw.clone() } }
+    let key = part[0u64..colon].clone()
+    let val = part[colon + 1u64..part.len()].clone()
+    if key.is_empty() || val.is_empty() {
+        fail BadCvss { raw: raw.clone() }
+    }
+    (key, val)
+}
+
+priv fn expect_metric(parts: Vec<str>, idx: u64, expected_key: str, raw: str) -> str fails { BadCvss } {
+    let (k, v) = parse_kv(parts[idx], raw)?
+    if k != expected_key {
+        fail BadCvss { raw: raw.clone() }
+    }
+    v
+}
+
+priv fn parse_cvss4_vector(vector: str) -> Cvss4Base fails { BadCvss } {
+    let trimmed = vector.trim()
+    if !trimmed.starts_with("CVSS:4.0/") {
+        fail BadCvss { raw: vector.clone() }
+    }
+    let parts = trimmed.split("/")
+    // Prefix + 11 mandatory base metrics minimum
+    if parts.len() < 12u64 {
+        fail BadCvss { raw: vector.clone() }
+    }
+
+    let av = match expect_metric(parts, 1u64, "AV", vector)? {
+        "N" => 0u8,
+        "A" => 1u8,
+        "L" => 2u8,
+        "P" => 3u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let ac = match expect_metric(parts, 2u64, "AC", vector)? {
+        "L" => 0u8,
+        "H" => 1u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let at = match expect_metric(parts, 3u64, "AT", vector)? {
+        "N" => 0u8,
+        "P" => 1u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let pr = match expect_metric(parts, 4u64, "PR", vector)? {
+        "N" => 0u8,
+        "L" => 1u8,
+        "H" => 2u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let ui = match expect_metric(parts, 5u64, "UI", vector)? {
+        "N" => 0u8,
+        "P" => 1u8,
+        "A" => 2u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let vc = match expect_metric(parts, 6u64, "VC", vector)? {
+        "H" => 0u8,
+        "L" => 1u8,
+        "N" => 2u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let vi = match expect_metric(parts, 7u64, "VI", vector)? {
+        "H" => 0u8,
+        "L" => 1u8,
+        "N" => 2u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let va = match expect_metric(parts, 8u64, "VA", vector)? {
+        "H" => 0u8,
+        "L" => 1u8,
+        "N" => 2u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let sc = match expect_metric(parts, 9u64, "SC", vector)? {
+        "H" => 0u8,
+        "L" => 1u8,
+        "N" => 2u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let si = match expect_metric(parts, 10u64, "SI", vector)? {
+        "H" => 1u8,
+        "L" => 2u8,
+        "N" => 3u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let sa = match expect_metric(parts, 11u64, "SA", vector)? {
+        "H" => 1u8,
+        "L" => 2u8,
+        "N" => 3u8,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+
+    // Validate all optional Threat / Environmental / Supplemental metrics in strict Table 23 order.
+    let next_min_order: u64 = 0u64
+    for i in 12..parts.len() {
+        let (k, v) = parse_kv(parts[i], vector)?
+        let order = match optional_metric_order(k) {
+            .Some(o) => o,
+            .None => fail BadCvss { raw: vector.clone() },
+        }
+        if order < next_min_order || !is_valid_optional_value(k, v) {
+            fail BadCvss { raw: vector.clone() }
+        }
+        next_min_order = order + 1u64
+    }
+
+    Cvss4Base { av, ac, at, pr, ui, vc, vi, va, sc, si, sa }
+}
+
+/// FIRST CVSS v4.0 MacroVector maximum score table (270 valid macrovectors).
+priv fn cvss4_mvs(eq1: u8, eq2: u8, eq3: u8, eq4: u8, eq5: u8, eq6: u8) -> Option<f64> {
+    let key: u32 =
+        eq1.to_u32() * 100_000u32 +
+        eq2.to_u32() * 10_000u32 +
+        eq3.to_u32() * 1_000u32 +
+        eq4.to_u32() * 100u32 +
+        eq5.to_u32() * 10u32 +
+        eq6.to_u32()
+    match key {
+        000000u32 => Option.Some(10.0),
+        000001u32 => Option.Some(9.9),
+        000010u32 => Option.Some(9.8),
+        000011u32 => Option.Some(9.5),
+        000020u32 => Option.Some(9.5),
+        000021u32 => Option.Some(9.2),
+        000100u32 => Option.Some(10.0),
+        000101u32 => Option.Some(9.6),
+        000110u32 => Option.Some(9.3),
+        000111u32 => Option.Some(8.7),
+        000120u32 => Option.Some(9.1),
+        000121u32 => Option.Some(8.1),
+        000200u32 => Option.Some(9.3),
+        000201u32 => Option.Some(9.0),
+        000210u32 => Option.Some(8.9),
+        000211u32 => Option.Some(8.0),
+        000220u32 => Option.Some(8.1),
+        000221u32 => Option.Some(6.8),
+        001000u32 => Option.Some(9.8),
+        001001u32 => Option.Some(9.5),
+        001010u32 => Option.Some(9.5),
+        001011u32 => Option.Some(9.2),
+        001020u32 => Option.Some(9.0),
+        001021u32 => Option.Some(8.4),
+        001100u32 => Option.Some(9.3),
+        001101u32 => Option.Some(9.2),
+        001110u32 => Option.Some(8.9),
+        001111u32 => Option.Some(8.1),
+        001120u32 => Option.Some(8.1),
+        001121u32 => Option.Some(6.5),
+        001200u32 => Option.Some(8.8),
+        001201u32 => Option.Some(8.0),
+        001210u32 => Option.Some(7.8),
+        001211u32 => Option.Some(7.0),
+        001220u32 => Option.Some(6.9),
+        001221u32 => Option.Some(4.8),
+        002001u32 => Option.Some(9.2),
+        002011u32 => Option.Some(8.2),
+        002021u32 => Option.Some(7.2),
+        002101u32 => Option.Some(7.9),
+        002111u32 => Option.Some(6.9),
+        002121u32 => Option.Some(5.0),
+        002201u32 => Option.Some(6.9),
+        002211u32 => Option.Some(5.5),
+        002221u32 => Option.Some(2.7),
+        010000u32 => Option.Some(9.9),
+        010001u32 => Option.Some(9.7),
+        010010u32 => Option.Some(9.5),
+        010011u32 => Option.Some(9.2),
+        010020u32 => Option.Some(9.2),
+        010021u32 => Option.Some(8.5),
+        010100u32 => Option.Some(9.5),
+        010101u32 => Option.Some(9.1),
+        010110u32 => Option.Some(9.0),
+        010111u32 => Option.Some(8.3),
+        010120u32 => Option.Some(8.4),
+        010121u32 => Option.Some(7.1),
+        010200u32 => Option.Some(9.2),
+        010201u32 => Option.Some(8.1),
+        010210u32 => Option.Some(8.2),
+        010211u32 => Option.Some(7.1),
+        010220u32 => Option.Some(7.2),
+        010221u32 => Option.Some(5.3),
+        011000u32 => Option.Some(9.5),
+        011001u32 => Option.Some(9.3),
+        011010u32 => Option.Some(9.2),
+        011011u32 => Option.Some(8.5),
+        011020u32 => Option.Some(8.5),
+        011021u32 => Option.Some(7.3),
+        011100u32 => Option.Some(9.2),
+        011101u32 => Option.Some(8.2),
+        011110u32 => Option.Some(8.0),
+        011111u32 => Option.Some(7.2),
+        011120u32 => Option.Some(7.0),
+        011121u32 => Option.Some(5.9),
+        011200u32 => Option.Some(8.4),
+        011201u32 => Option.Some(7.0),
+        011210u32 => Option.Some(7.1),
+        011211u32 => Option.Some(5.2),
+        011220u32 => Option.Some(5.0),
+        011221u32 => Option.Some(3.0),
+        012001u32 => Option.Some(8.6),
+        012011u32 => Option.Some(7.5),
+        012021u32 => Option.Some(5.2),
+        012101u32 => Option.Some(7.1),
+        012111u32 => Option.Some(5.2),
+        012121u32 => Option.Some(2.9),
+        012201u32 => Option.Some(6.3),
+        012211u32 => Option.Some(2.9),
+        012221u32 => Option.Some(1.7),
+        100000u32 => Option.Some(9.8),
+        100001u32 => Option.Some(9.5),
+        100010u32 => Option.Some(9.4),
+        100011u32 => Option.Some(8.7),
+        100020u32 => Option.Some(9.1),
+        100021u32 => Option.Some(8.1),
+        100100u32 => Option.Some(9.4),
+        100101u32 => Option.Some(8.9),
+        100110u32 => Option.Some(8.6),
+        100111u32 => Option.Some(7.4),
+        100120u32 => Option.Some(7.7),
+        100121u32 => Option.Some(6.4),
+        100200u32 => Option.Some(8.7),
+        100201u32 => Option.Some(7.5),
+        100210u32 => Option.Some(7.4),
+        100211u32 => Option.Some(6.3),
+        100220u32 => Option.Some(6.3),
+        100221u32 => Option.Some(4.9),
+        101000u32 => Option.Some(9.4),
+        101001u32 => Option.Some(8.9),
+        101010u32 => Option.Some(8.8),
+        101011u32 => Option.Some(7.7),
+        101020u32 => Option.Some(7.6),
+        101021u32 => Option.Some(6.7),
+        101100u32 => Option.Some(8.6),
+        101101u32 => Option.Some(7.6),
+        101110u32 => Option.Some(7.4),
+        101111u32 => Option.Some(5.8),
+        101120u32 => Option.Some(5.9),
+        101121u32 => Option.Some(5.0),
+        101200u32 => Option.Some(7.2),
+        101201u32 => Option.Some(5.7),
+        101210u32 => Option.Some(5.7),
+        101211u32 => Option.Some(5.2),
+        101220u32 => Option.Some(5.2),
+        101221u32 => Option.Some(2.5),
+        102001u32 => Option.Some(8.3),
+        102011u32 => Option.Some(7.0),
+        102021u32 => Option.Some(5.4),
+        102101u32 => Option.Some(6.5),
+        102111u32 => Option.Some(5.8),
+        102121u32 => Option.Some(2.6),
+        102201u32 => Option.Some(5.3),
+        102211u32 => Option.Some(2.1),
+        102221u32 => Option.Some(1.3),
+        110000u32 => Option.Some(9.5),
+        110001u32 => Option.Some(9.0),
+        110010u32 => Option.Some(8.8),
+        110011u32 => Option.Some(7.6),
+        110020u32 => Option.Some(7.6),
+        110021u32 => Option.Some(7.0),
+        110100u32 => Option.Some(9.0),
+        110101u32 => Option.Some(7.7),
+        110110u32 => Option.Some(7.5),
+        110111u32 => Option.Some(6.2),
+        110120u32 => Option.Some(6.1),
+        110121u32 => Option.Some(5.3),
+        110200u32 => Option.Some(7.7),
+        110201u32 => Option.Some(6.6),
+        110210u32 => Option.Some(6.8),
+        110211u32 => Option.Some(5.9),
+        110220u32 => Option.Some(5.2),
+        110221u32 => Option.Some(3.0),
+        111000u32 => Option.Some(8.9),
+        111001u32 => Option.Some(7.8),
+        111010u32 => Option.Some(7.6),
+        111011u32 => Option.Some(6.7),
+        111020u32 => Option.Some(6.2),
+        111021u32 => Option.Some(5.8),
+        111100u32 => Option.Some(7.4),
+        111101u32 => Option.Some(5.9),
+        111110u32 => Option.Some(5.7),
+        111111u32 => Option.Some(5.7),
+        111120u32 => Option.Some(4.7),
+        111121u32 => Option.Some(2.3),
+        111200u32 => Option.Some(6.1),
+        111201u32 => Option.Some(5.2),
+        111210u32 => Option.Some(5.7),
+        111211u32 => Option.Some(2.9),
+        111220u32 => Option.Some(2.4),
+        111221u32 => Option.Some(1.6),
+        112001u32 => Option.Some(7.1),
+        112011u32 => Option.Some(5.9),
+        112021u32 => Option.Some(3.0),
+        112101u32 => Option.Some(5.8),
+        112111u32 => Option.Some(2.6),
+        112121u32 => Option.Some(1.5),
+        112201u32 => Option.Some(2.3),
+        112211u32 => Option.Some(1.3),
+        112221u32 => Option.Some(0.6),
+        200000u32 => Option.Some(9.3),
+        200001u32 => Option.Some(8.7),
+        200010u32 => Option.Some(8.6),
+        200011u32 => Option.Some(7.2),
+        200020u32 => Option.Some(7.5),
+        200021u32 => Option.Some(5.8),
+        200100u32 => Option.Some(8.6),
+        200101u32 => Option.Some(7.4),
+        200110u32 => Option.Some(7.4),
+        200111u32 => Option.Some(6.1),
+        200120u32 => Option.Some(5.6),
+        200121u32 => Option.Some(3.4),
+        200200u32 => Option.Some(7.0),
+        200201u32 => Option.Some(5.4),
+        200210u32 => Option.Some(5.2),
+        200211u32 => Option.Some(4.0),
+        200220u32 => Option.Some(4.0),
+        200221u32 => Option.Some(2.2),
+        201000u32 => Option.Some(8.5),
+        201001u32 => Option.Some(7.5),
+        201010u32 => Option.Some(7.4),
+        201011u32 => Option.Some(5.5),
+        201020u32 => Option.Some(6.2),
+        201021u32 => Option.Some(5.1),
+        201100u32 => Option.Some(7.2),
+        201101u32 => Option.Some(5.7),
+        201110u32 => Option.Some(5.5),
+        201111u32 => Option.Some(4.1),
+        201120u32 => Option.Some(4.6),
+        201121u32 => Option.Some(1.9),
+        201200u32 => Option.Some(5.3),
+        201201u32 => Option.Some(3.6),
+        201210u32 => Option.Some(3.4),
+        201211u32 => Option.Some(1.9),
+        201220u32 => Option.Some(1.9),
+        201221u32 => Option.Some(0.8),
+        202001u32 => Option.Some(6.4),
+        202011u32 => Option.Some(5.1),
+        202021u32 => Option.Some(2.0),
+        202101u32 => Option.Some(4.7),
+        202111u32 => Option.Some(2.1),
+        202121u32 => Option.Some(1.1),
+        202201u32 => Option.Some(2.4),
+        202211u32 => Option.Some(0.9),
+        202221u32 => Option.Some(0.4),
+        210000u32 => Option.Some(8.8),
+        210001u32 => Option.Some(7.5),
+        210010u32 => Option.Some(7.3),
+        210011u32 => Option.Some(5.3),
+        210020u32 => Option.Some(6.0),
+        210021u32 => Option.Some(5.0),
+        210100u32 => Option.Some(7.3),
+        210101u32 => Option.Some(5.5),
+        210110u32 => Option.Some(5.9),
+        210111u32 => Option.Some(4.0),
+        210120u32 => Option.Some(4.1),
+        210121u32 => Option.Some(2.0),
+        210200u32 => Option.Some(5.4),
+        210201u32 => Option.Some(4.3),
+        210210u32 => Option.Some(4.5),
+        210211u32 => Option.Some(2.2),
+        210220u32 => Option.Some(2.0),
+        210221u32 => Option.Some(1.1),
+        211000u32 => Option.Some(7.5),
+        211001u32 => Option.Some(5.5),
+        211010u32 => Option.Some(5.8),
+        211011u32 => Option.Some(4.5),
+        211020u32 => Option.Some(4.0),
+        211021u32 => Option.Some(2.1),
+        211100u32 => Option.Some(6.1),
+        211101u32 => Option.Some(5.1),
+        211110u32 => Option.Some(4.8),
+        211111u32 => Option.Some(1.8),
+        211120u32 => Option.Some(2.0),
+        211121u32 => Option.Some(0.9),
+        211200u32 => Option.Some(4.6),
+        211201u32 => Option.Some(1.8),
+        211210u32 => Option.Some(1.7),
+        211211u32 => Option.Some(0.7),
+        211220u32 => Option.Some(0.8),
+        211221u32 => Option.Some(0.2),
+        212001u32 => Option.Some(5.3),
+        212011u32 => Option.Some(2.4),
+        212021u32 => Option.Some(1.4),
+        212101u32 => Option.Some(2.4),
+        212111u32 => Option.Some(1.2),
+        212121u32 => Option.Some(0.5),
+        212201u32 => Option.Some(1.0),
+        212211u32 => Option.Some(0.3),
+        212221u32 => Option.Some(0.1),
+        _ => Option.None,
+    }
+}
+
+priv fn eq1_distance(eq1: u8, b: Cvss4Base) -> i64 {
+    // Table 24 highest severity vectors (AV, PR, UI)
+    let candidates: Vec<(u8, u8, u8)> = match eq1 {
+        0u8 => [(0u8, 0u8, 0u8)],
+        1u8 => [(1u8, 0u8, 0u8), (0u8, 1u8, 0u8), (0u8, 0u8, 1u8)],
+        _ => [(3u8, 0u8, 0u8), (1u8, 1u8, 1u8)],
+    }
+    let dist: i64 = 0i64
+    for (mav, mpr, mui) in candidates {
+        let d_av = b.av.to_i64() - mav.to_i64()
+        let d_pr = b.pr.to_i64() - mpr.to_i64()
+        let d_ui = b.ui.to_i64() - mui.to_i64()
+        if d_av >= 0i64 && d_pr >= 0i64 && d_ui >= 0i64 {
+            dist = d_av + d_pr + d_ui
+            break
+        }
+    }
+    dist
+}
+
+priv fn eq2_distance(eq2: u8, b: Cvss4Base) -> i64 {
+    // Table 25 highest severity vectors (AC, AT)
+    let candidates: Vec<(u8, u8)> = match eq2 {
+        0u8 => [(0u8, 0u8)],
+        _ => [(1u8, 0u8), (0u8, 1u8)],
+    }
+    let dist: i64 = 0i64
+    for (mac, mat) in candidates {
+        let d_ac = b.ac.to_i64() - mac.to_i64()
+        let d_at = b.at.to_i64() - mat.to_i64()
+        if d_ac >= 0i64 && d_at >= 0i64 {
+            dist = d_ac + d_at
+            break
+        }
+    }
+    dist
+}
+
+priv fn eq3_eq6_distance(eq3: u8, eq6: u8, b: Cvss4Base) -> i64 {
+    // Table 30 highest severity vectors (VC, VI, VA, CR, IR, AR)
+    // Base-only scoring uses CR=H(0), IR=H(0), AR=H(0).
+    let candidates: Vec<(u8, u8, u8, u8, u8, u8)> = match (eq3, eq6) {
+        (0u8, 0u8) => [(0u8, 0u8, 0u8, 0u8, 0u8, 0u8)],
+        (0u8, 1u8) => [(0u8, 0u8, 1u8, 1u8, 1u8, 0u8), (0u8, 0u8, 0u8, 1u8, 1u8, 1u8)],
+        (1u8, 0u8) => [(1u8, 0u8, 0u8, 0u8, 0u8, 0u8), (0u8, 1u8, 0u8, 0u8, 0u8, 0u8)],
+        (1u8, 1u8) => [
+            (1u8, 0u8, 1u8, 0u8, 1u8, 0u8),
+            (1u8, 0u8, 0u8, 0u8, 1u8, 1u8),
+            (0u8, 1u8, 0u8, 1u8, 0u8, 1u8),
+            (0u8, 1u8, 1u8, 1u8, 0u8, 0u8),
+            (1u8, 1u8, 0u8, 0u8, 0u8, 1u8),
+        ],
+        _ => [(1u8, 1u8, 1u8, 0u8, 0u8, 0u8)],
+    }
+    let dist: i64 = 0i64
+    for (mvc, mvi, mva, mcr, mir, mar) in candidates {
+        let d_vc = b.vc.to_i64() - mvc.to_i64()
+        let d_vi = b.vi.to_i64() - mvi.to_i64()
+        let d_va = b.va.to_i64() - mva.to_i64()
+        let d_cr = 0i64 - mcr.to_i64()
+        let d_ir = 0i64 - mir.to_i64()
+        let d_ar = 0i64 - mar.to_i64()
+        if d_vc >= 0i64 && d_vi >= 0i64 && d_va >= 0i64 && d_cr >= 0i64 && d_ir >= 0i64 && d_ar >= 0i64 {
+            dist = d_vc + d_vi + d_va + d_cr + d_ir + d_ar
+            break
+        }
+    }
+    dist
+}
+
+priv fn eq4_distance(eq4: u8, b: Cvss4Base) -> i64 {
+    // Table 27 highest severity vectors (SC, SI, SA) where SI/SA: 0=S, 1=H, 2=L, 3=N
+    let (msc, msi, msa): (u8, u8, u8) = match eq4 {
+        0u8 => (0u8, 0u8, 0u8),
+        1u8 => (0u8, 1u8, 1u8),
+        _ => (1u8, 2u8, 2u8),
+    }
+    let d_sc = b.sc.to_i64() - msc.to_i64()
+    let d_si = b.si.to_i64() - msi.to_i64()
+    let d_sa = b.sa.to_i64() - msa.to_i64()
+    if d_sc >= 0i64 && d_si >= 0i64 && d_sa >= 0i64 {
+        d_sc + d_si + d_sa
+    } else {
+        0i64
+    }
+}
+
+priv fn abs_diff(a: f64, b: f64) -> f64 {
+    if a >= b { a - b } else { b - a }
+}
+
+/// Validates a full CVSS v4.0 vector (including optional metrics) and computes its Base Score.
+pub fn score_cvss_v4_base(vector: str) -> f64 fails { BadCvss } {
+    let b = parse_cvss4_vector(vector)?
+
+    // No impact on vulnerable OR subsequent system -> 0.0
+    if b.vc == 2u8 && b.vi == 2u8 && b.va == 2u8 && b.sc == 2u8 && b.si == 3u8 && b.sa == 3u8 {
+        return 0.0
+    }
+
+    // MacroVector EQs for base-only metrics (E='A', CR/IR/AR='H')
+    let eq1: u8 = if b.av == 0u8 && b.pr == 0u8 && b.ui == 0u8 {
+        0u8
+    } else if (b.av == 0u8 || b.pr == 0u8 || b.ui == 0u8) && b.av != 3u8 {
+        1u8
+    } else {
+        2u8
+    }
+
+    let eq2: u8 = if b.ac == 0u8 && b.at == 0u8 { 0u8 } else { 1u8 }
+
+    let eq3: u8 = if b.vc == 0u8 && b.vi == 0u8 {
+        0u8
+    } else if b.vc == 0u8 || b.vi == 0u8 || b.va == 0u8 {
+        1u8
+    } else {
+        2u8
+    }
+
+    let eq4: u8 = if b.sc == 0u8 || b.si == 1u8 || b.sa == 1u8 { 1u8 } else { 2u8 }
+    let eq5: u8 = 0u8
+    let eq6: u8 = if b.vc == 0u8 || b.vi == 0u8 || b.va == 0u8 { 0u8 } else { 1u8 }
+
+    let eqsv = match cvss4_mvs(eq1, eq2, eq3, eq4, eq5, eq6) {
+        .Some(v) => v,
+        .None => fail BadCvss { raw: vector.clone() },
+    }
+
+    let lower: u64 = 0u64
+    let eq1msd = 0.0
+    if eq1 < 2u8 {
+        if cvss4_mvs(eq1 + 1u8, eq2, eq3, eq4, eq5, eq6) is .Some(nlm) {
+            eq1msd = abs_diff(nlm, eqsv)
+            lower = lower + 1u64
+        }
+    }
+
+    let eq2msd = 0.0
+    if eq2 < 1u8 {
+        if cvss4_mvs(eq1, eq2 + 1u8, eq3, eq4, eq5, eq6) is .Some(nlm) {
+            eq2msd = abs_diff(nlm, eqsv)
+            lower = lower + 1u64
+        }
+    }
+
+    let eq4msd = 0.0
+    if eq4 < 2u8 {
+        if cvss4_mvs(eq1, eq2, eq3, eq4 + 1u8, eq5, eq6) is .Some(nlm) {
+            eq4msd = abs_diff(nlm, eqsv)
+            lower = lower + 1u64
+        }
+    }
+
+    // EQ5 always has level 0 -> next lower level 1 exists (adds to `lower`, though eq5svdst == 0)
+    if cvss4_mvs(eq1, eq2, eq3, eq4, eq5 + 1u8, eq6) is .Some(_) {
+        lower = lower + 1u64
+    }
+
+    let eq3eq6msd = 0.0
+    if eq3 == 1u8 && eq6 == 1u8 {
+        if cvss4_mvs(eq1, eq2, 2u8, eq4, eq5, 1u8) is .Some(nlm) {
+            eq3eq6msd = abs_diff(nlm, eqsv)
+            lower = lower + 1u64
+        }
+    } else if eq3 == 0u8 && eq6 == 1u8 {
+        if cvss4_mvs(eq1, eq2, 1u8, eq4, eq5, 1u8) is .Some(nlm) {
+            eq3eq6msd = abs_diff(nlm, eqsv)
+            lower = lower + 1u64
+        }
+    } else if eq3 == 1u8 && eq6 == 0u8 {
+        if cvss4_mvs(eq1, eq2, 1u8, eq4, eq5, 1u8) is .Some(nlm) {
+            eq3eq6msd = abs_diff(nlm, eqsv)
+            lower = lower + 1u64
+        }
+    } else if eq3 == 0u8 && eq6 == 0u8 {
+        let left = cvss4_mvs(eq1, eq2, 1u8, eq4, eq5, 0u8) ?? 0.0
+        let right = cvss4_mvs(eq1, eq2, 0u8, eq4, eq5, 1u8) ?? 0.0
+        let nlm = std.f64.max(left, right)
+        eq3eq6msd = abs_diff(nlm, eqsv)
+        lower = lower + 1u64
+    }
+
+    let d1 = eq1_distance(eq1, b).to_f64()
+    let d2 = eq2_distance(eq2, b).to_f64()
+    let d36 = eq3_eq6_distance(eq3, eq6, b).to_f64()
+    let d4 = eq4_distance(eq4, b).to_f64()
+
+    let depth1: f64 = match eq1 { 0u8 => 1.0, 1u8 => 4.0, _ => 5.0 }
+    let depth2: f64 = match eq2 { 0u8 => 1.0, _ => 2.0 }
+    let depth36: f64 = match (eq3, eq6) {
+        (0u8, 0u8) => 7.0,
+        (0u8, 1u8) => 6.0,
+        (1u8, 0u8) => 8.0,
+        (1u8, 1u8) => 8.0,
+        _ => 10.0,
+    }
+    let depth4: f64 = match eq4 { 0u8 => 6.0, 1u8 => 5.0, _ => 4.0 }
+
+    let weighted =
+        eq1msd * (d1 / depth1) +
+        eq2msd * (d2 / depth2) +
+        eq3eq6msd * (d36 / depth36) +
+        eq4msd * (d4 / depth4)
+
+    let mean = if lower == 0u64 { 0.0 } else { weighted / lower.to_f64() }
+    std.f64.clamp(std.f64.floor((eqsv - mean) * 10.0 + 0.5) / 10.0, 0.0, 10.0)
+}

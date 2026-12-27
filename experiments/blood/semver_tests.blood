@@ -1,0 +1,105 @@
+namespace bun_scan
+
+test "semver parsing and ordering" {
+    assert order_semver("1.0.0", "1.0.0")? is .Equal
+    assert order_semver("1.0.0", "1.0.1")? is .Less
+    assert order_semver("1.2.0", "1.10.0")? is .Less
+    assert order_semver("2.0.0", "1.99.99")? is .Greater
+
+    // Prerelease precedence (SemVer 2.0.0 §11)
+    assert order_semver("1.0.0-alpha", "1.0.0")? is .Less
+    assert order_semver("1.0.0-alpha", "1.0.0-alpha.1")? is .Less
+    assert order_semver("1.0.0-alpha.1", "1.0.0-alpha.beta")? is .Less
+    assert order_semver("1.0.0-alpha.2", "1.0.0-alpha.10")? is .Less
+    assert order_semver("1.0.0-beta", "1.0.0-beta.2")? is .Less
+    assert order_semver("1.0.0-beta.11", "1.0.0-rc.1")? is .Less
+    assert order_semver("1.0.0-rc.1", "1.0.0")? is .Less
+
+    // Build metadata ignored in precedence
+    assert order_semver("1.0.0+build.1", "1.0.0+build.2")? is .Equal
+}
+
+test "semver rejects invalid versions" {
+    let bad_versions: Vec<str> = ["", "1.0", "01.0.0", "1.0.0-", "1.0.0+", "1.0.0-01", "v1.0.0"]
+    for raw in bad_versions {
+        let res = try parse_semver(raw)
+        assert res.is_err()
+    }
+}
+
+test "disjoint OSV intervals match bun-scan expectations" {
+    let affected = OsvAffected {
+        package: OsvPackage { name: "example", ecosystem: "npm" },
+        ranges: [
+            OsvRange {
+                kind: "SEMVER",
+                events: [
+                    OsvRangeEvent { introduced: Option.Some("0") },
+                    OsvRangeEvent { fixed: Option.Some("1.0.0") },
+                    OsvRangeEvent { introduced: Option.Some("2.0.0") },
+                    OsvRangeEvent { last_affected: Option.Some("2.1.0") },
+                    OsvRangeEvent { introduced: Option.Some("3.0.0") },
+                ],
+            },
+        ],
+    }
+
+    assert is_package_affected(PackageSpec { name: "example", version: "0.9.9" }, affected)
+    assert !is_package_affected(PackageSpec { name: "example", version: "1.0.0" }, affected)
+    assert is_package_affected(PackageSpec { name: "example", version: "2.0.0" }, affected)
+    assert is_package_affected(PackageSpec { name: "example", version: "2.1.0" }, affected)
+    assert !is_package_affected(PackageSpec { name: "example", version: "2.1.1" }, affected)
+    assert is_package_affected(PackageSpec { name: "example", version: "3.0.0" }, affected)
+    assert is_package_affected(PackageSpec { name: "example", version: "4.0.0" }, affected)
+
+    // Non-npm ecosystem is ignored even when name matches.
+    let pypi = OsvAffected {
+        package: OsvPackage { name: "example", ecosystem: "PyPI" },
+        versions: ["0.9.9"],
+    }
+    assert !is_package_affected(PackageSpec { name: "example", version: "0.9.9" }, pypi)
+}
+
+test "semver ordering is reflexive, antisymmetric, and transitive (property)" {
+    verify.property(seed: 1337, trials: 300) { mut t =>
+        let a = SemVer {
+            major: t.uint_span(0u64, 5u64),
+            minor: t.uint_span(0u64, 5u64),
+            patch: t.uint_span(0u64, 5u64),
+        }
+        let b = SemVer {
+            major: t.uint_span(0u64, 5u64),
+            minor: t.uint_span(0u64, 5u64),
+            patch: t.uint_span(0u64, 5u64),
+        }
+        let c = SemVer {
+            major: t.uint_span(0u64, 5u64),
+            minor: t.uint_span(0u64, 5u64),
+            patch: t.uint_span(0u64, 5u64),
+        }
+
+        let refl = compare_semver(a, a) is .Equal
+        let ab = compare_semver(a, b)
+        let ba = compare_semver(b, a)
+        let antisym = match (ab, ba) {
+            (.Less, .Greater) => true,
+            (.Greater, .Less) => true,
+            (.Equal, .Equal) => true,
+            _ => false,
+        }
+        let bc = compare_semver(b, c)
+        let ac = compare_semver(a, c)
+        let trans = match (ab, bc) {
+            (.Less, .Less) => ac is .Less,
+            (.Less, .Equal) => ac is .Less,
+            (.Equal, .Less) => ac is .Less,
+            (.Greater, .Greater) => ac is .Greater,
+            (.Greater, .Equal) => ac is .Greater,
+            (.Equal, .Greater) => ac is .Greater,
+            (.Equal, .Equal) => ac is .Equal,
+            _ => true,
+        }
+
+        refl && antisym && trans
+    }
+}

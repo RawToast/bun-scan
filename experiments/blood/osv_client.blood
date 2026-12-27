@@ -1,0 +1,583 @@
+namespace bun_scan
+
+/// A vulnerability matched to an exact scanned package.
+@derive(std.Eq, std.Show)
+pub struct OsvMatch {
+    pub package: PackageSpec,
+    pub vulnerability: OsvVulnerability,
+}
+
+priv struct PendingBatchQuery {
+    pkg_idx: u64,
+    package: PackageSpec,
+    query: OsvQuery,
+    seen_tokens: Set<str>,
+    pages_fetched: u64,
+}
+
+priv struct PackageState {
+    package: PackageSpec,
+    query_started_at_ms: i64,
+    vuln_ids: Vec<str>,
+    seen_ids: Set<str>,
+    failures: Vec<LookupFailure>,
+}
+
+priv fn make_query(pkg: PackageSpec) -> OsvQuery {
+    OsvQuery {
+        package: Option.Some(OsvPackage { name: pkg.name.clone(), ecosystem: "npm" }),
+        version: Option.Some(pkg.version.clone()),
+        page_token: Option.None,
+    }
+}
+
+priv fn hex_upper(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 55u8 + n }
+}
+
+/// Percent-encodes a single URL path segment (RFC 3986 unreserved characters stay literal).
+pub fn encode_path_segment(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        let is_unreserved =
+            (b >= 65u8 && b <= 90u8) ||
+            (b >= 97u8 && b <= 122u8) ||
+            (b >= 48u8 && b <= 57u8) ||
+            b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+        if is_unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8) // '%'
+            out.push_byte(hex_upper(b >> 4u8))
+            out.push_byte(hex_upper(b & 15u8))
+        }
+    }
+    out.to_str() ?? input.clone()
+}
+
+priv fn make_timeout(timeout_ms: u64) -> http.ClientTimeout {
+    http.ClientTimeout {
+        connect_ms: std.num.min(timeout_ms, 10_000u64),
+        headers_ms: timeout_ms,
+        total_ms: timeout_ms,
+        idle_ms: timeout_ms,
+    }
+}
+
+priv fn describe_client_error(err: http.ClientError) -> str {
+    match err {
+        .Request { url, .. } => "transport error for $url",
+        .Response { status, url, .. } => "HTTP $status for $url",
+    }
+}
+
+/// Transient network, 408/429/5xx, and malformed response errors are retried; other 4xx fail fast.
+priv fn is_retryable_error(err: ScanError) -> bool {
+    match err {
+        .Http { .. } => true,
+        .Decode { .. } => true,
+        .HttpStatus { status, .. } => status == 408u16 || status == 429u16 || status >= 500u16,
+        _ => false,
+    }
+}
+
+priv fn retry_backoff_ms(base_delay_ms: u64, attempt: u64) -> i64 {
+    let shift = std.num.min(attempt, 6u64)
+    let mult: u64 = 1u64 << shift
+    let delay = std.num.min(base_delay_ms * mult, 30_000u64)
+    delay.to_i64()
+}
+
+priv fn decode_response_json<T: std.Json>(path: str, resp: http.ClientResponse) -> T fails { ScanError } {
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        fail ScanError.HttpStatus { path: path.clone(), status: resp.status }
+    }
+    let body_text = try {
+        std.text.from_utf8(resp.body)?
+    } catch {
+        _ => fail ScanError.Decode { path: path.clone(), detail: "response body is not valid UTF-8" },
+    }
+    try {
+        std.json.decode<T>(body_text)?
+    } catch {
+        _ => fail ScanError.Decode { path: path.clone(), detail: "invalid JSON payload" },
+    }
+}
+
+priv fn post_json_with_retry<Req: std.Json, Resp: std.Json>(
+    config: OsvConfig,
+    path: str,
+    payload: Req,
+) -> Resp needs { http.Client, std.sys.Clock } fails { ScanError } {
+    let url = "${config.api_base_url}${path}"
+    let encoded = std.json.encode(payload)
+    let opts = http.RequestOptions {
+        timeout: Option.Some(make_timeout(config.timeout_ms)),
+    }
+
+    let attempt: u64 = 0u64
+    while true {
+        let res: Result<Resp, ScanError> = try {
+            let resp = try {
+                http.Client.post(url, move http.ClientBody.Json { data: encoded.clone() }, opts)?
+            } catch {
+                e => fail ScanError.Http { path: path.clone(), detail: describe_client_error(e) },
+            }
+            decode_response_json<Resp>(path, resp)?
+        }
+
+        match res {
+            .Ok(val) => return val,
+            .Err(err) => {
+                if attempt >= config.max_retries || !is_retryable_error(err) {
+                    fail err
+                }
+                std.time.sleep(std.time.millis(retry_backoff_ms(config.retry_delay_ms, attempt)))
+                attempt = attempt + 1u64
+            },
+        }
+    }
+    fail ScanError.Http { path: path.clone(), detail: "retry loop exited unexpectedly" }
+}
+
+priv fn now_epoch_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000i64
+}
+
+priv fn effective_max_pages(config: OsvConfig) -> u64 {
+    if config.max_pages == 0u64 { 100u64 } else { config.max_pages }
+}
+
+/// Fetches vulnerability details in bounded parallel batches, retrying transient detail failures.
+priv fn fetch_vuln_details(
+    ids: Vec<str>,
+    config: OsvConfig,
+) -> (Map<str, OsvVulnerability>, Map<str, LookupFailure>) needs { http.Client, std.sys.Clock } {
+    let details = Map.new<str, OsvVulnerability>()
+    let failed_ids = Map.new<str, LookupFailure>()
+    if ids.is_empty() { return (details, failed_ids) }
+
+    let timeout = make_timeout(config.timeout_ms)
+    let pending_ids: Vec<str> = []
+    for id in ids {
+        pending_ids.push(id.clone())
+    }
+
+    let attempt: u64 = 0u64
+    while !pending_ids.is_empty() {
+        let reqs: Vec<http.ClientRequest> = []
+        for id in pending_ids {
+            let encoded_id = encode_path_segment(id)
+            let url = "${config.api_base_url}/vulns/${encoded_id}"
+            reqs.push(http.ClientRequest.get(url).with_timeout(timeout))
+        }
+
+        let outcomes = http.Client.execute_all(reqs.view_of(), config.max_concurrent_details)
+        let retry_ids: Vec<str> = []
+
+        for i in 0..pending_ids.len() {
+            let requested_id = pending_ids[i]
+            let path = "/vulns/${requested_id}"
+            let parsed_res: Result<OsvVulnerability, ScanError> = try {
+                match outcomes[i] {
+                    .Ok(resp) => {
+                        let vuln = decode_response_json<OsvVulnerability>(path, resp)?
+                        if vuln.id.is_empty() || vuln.id != requested_id {
+                            fail ScanError.DetailIdMismatch {
+                                expected: requested_id.clone(),
+                                got: vuln.id.clone(),
+                            }
+                        }
+                        vuln
+                    },
+                    .Err(e) => fail ScanError.Http { path: path.clone(), detail: describe_client_error(e) },
+                }
+            }
+
+            match parsed_res {
+                .Ok(vuln) => {
+                    let vid = vuln.id.clone()
+                    details.insert(move vid, move vuln)
+                },
+                .Err(err) => {
+                    if attempt < config.max_retries && is_retryable_error(err) {
+                        retry_ids.push(requested_id.clone())
+                    } else {
+                        failed_ids.insert(
+                            requested_id.clone(),
+                            LookupFailure { stage: LookupStage.Detail, detail: "$err" },
+                        )
+                    }
+                },
+            }
+        }
+
+        if retry_ids.is_empty() {
+            break
+        }
+        // In strict stop-on-failure mode, if any detail already failed terminally, stop retrying.
+        if config.fail_on_scanner_error && failed_ids.len() > 0u64 {
+            for id in retry_ids {
+                failed_ids.insert(
+                    id.clone(),
+                    LookupFailure {
+                        stage: LookupStage.Skipped,
+                        detail: "detail retry skipped after earlier failure in strict mode",
+                    },
+                )
+            }
+            break
+        }
+
+        std.time.sleep(std.time.millis(retry_backoff_ms(config.retry_delay_ms, attempt)))
+        attempt = attempt + 1u64
+        pending_ids = move retry_ids
+    }
+
+    (details, failed_ids)
+}
+
+priv fn query_single_lookup(
+    pkg: PackageSpec,
+    config: OsvConfig,
+) -> PackageLookup needs { http.Client, std.sys.Clock } {
+    let started_ms = now_epoch_ms()
+    let seen_vulns = Map.new<str, OsvVulnerability>()
+    let seen_tokens = Set.new<str>()
+    let failures: Vec<LookupFailure> = []
+    let query = make_query(pkg)
+    let max_pages = effective_max_pages(config)
+    let pages_fetched: u64 = 0u64
+
+    while true {
+        let page_res: Result<OsvQueryResponse, ScanError> = try {
+            post_json_with_retry<OsvQuery, OsvQueryResponse>(config, "/query", query)?
+        }
+        match page_res {
+            .Err(err) => {
+                failures.push(LookupFailure { stage: LookupStage.Query, detail: "$err" })
+                break
+            },
+            .Ok(parsed) => {
+                pages_fetched = pages_fetched + 1u64
+                for vuln in move parsed.vulns {
+                    if vuln.id.is_empty() {
+                        failures.push(LookupFailure {
+                            stage: LookupStage.Query,
+                            detail: "OSV returned vulnerability with empty id",
+                        })
+                    } else {
+                        let vid = vuln.id.clone()
+                        seen_vulns.insert(move vid, move vuln)
+                    }
+                }
+                match parsed.next_page_token {
+                    .None => break,
+                    .Some(token) => {
+                        if token.is_empty() { break }
+                        if seen_tokens.contains(token) {
+                            let err = ScanError.RepeatedPageToken {
+                                package: pkg.name.clone(),
+                                token: token.clone(),
+                            }
+                            failures.push(LookupFailure { stage: LookupStage.Pagination, detail: "$err" })
+                            break
+                        }
+                        if pages_fetched >= max_pages {
+                            let err = ScanError.PageBudgetExceeded {
+                                package: pkg.name.clone(),
+                                max_pages,
+                            }
+                            failures.push(LookupFailure { stage: LookupStage.Pagination, detail: "$err" })
+                            break
+                        }
+                        seen_tokens.insert(token.clone())
+                        query.page_token = Option.Some(token)
+                    },
+                }
+            },
+        }
+    }
+
+    let vulns: Vec<OsvVulnerability> = []
+    seen_vulns.for_each { _, v => vulns.push(v.clone()) }
+
+    if failures.is_empty() {
+        PackageLookup.Complete {
+            package: pkg.clone(),
+            query_started_at_ms: started_ms,
+            vulnerabilities: move vulns,
+        }
+    } else {
+        PackageLookup.Incomplete {
+            package: pkg.clone(),
+            vulnerabilities: move vulns,
+            failures: move failures,
+        }
+    }
+}
+
+priv fn dedup_packages(packages: Vec<PackageSpec>) -> Vec<PackageSpec> {
+    let seen = Set.new<str>()
+    let unique: Vec<PackageSpec> = []
+    for pkg in packages {
+        // Length-prefixed tuple key avoids ambiguous concatenation when names contain '@'.
+        let key = "${pkg.name.len()}:${pkg.name}:${pkg.version}"
+        if seen.insert(move key) {
+            unique.push(pkg.clone())
+        }
+    }
+    unique
+}
+
+priv fn query_batch_lookups(
+    unique: Vec<PackageSpec>,
+    config: OsvConfig,
+) -> Vec<PackageLookup> needs { http.Client, std.sys.Clock } {
+    let states: Vec<PackageState> = []
+    for pkg in unique {
+        states.push(PackageState {
+            package: pkg.clone(),
+            query_started_at_ms: 0i64,
+            vuln_ids: [],
+            seen_ids: Set.new<str>(),
+            failures: [],
+        })
+    }
+
+    let batch_size = if config.max_batch_size == 0u64 { 1_000u64 } else { config.max_batch_size }
+    let max_pages = effective_max_pages(config)
+    let aborted_strict = false
+
+    let idx: u64 = 0u64
+    while idx < states.len() {
+        let end = std.num.min(idx + batch_size, states.len())
+        if aborted_strict {
+            for j in idx..end {
+                states[j].failures.push(LookupFailure {
+                    stage: LookupStage.Skipped,
+                    detail: "skipped after earlier failure in strict mode",
+                })
+            }
+            idx = end
+            continue
+        }
+
+        let chunk_started_ms = now_epoch_ms()
+        let pending: Vec<PendingBatchQuery> = []
+        for j in idx..end {
+            states[j].query_started_at_ms = chunk_started_ms
+            pending.push(PendingBatchQuery {
+                pkg_idx: j,
+                package: states[j].package.clone(),
+                query: make_query(states[j].package),
+                seen_tokens: Set.new<str>(),
+                pages_fetched: 0u64,
+            })
+        }
+
+        while !pending.is_empty() {
+            let queries: Vec<OsvQuery> = []
+            for entry in pending {
+                queries.push(entry.query.clone())
+            }
+            let expected_len = queries.len()
+
+            let batch_res: Result<OsvBatchResponse, ScanError> = try {
+                let parsed = post_json_with_retry<OsvBatchQuery, OsvBatchResponse>(
+                    config,
+                    "/querybatch",
+                    OsvBatchQuery { queries: move queries },
+                )?
+                if parsed.results.len() != expected_len {
+                    fail ScanError.BatchLengthMismatch {
+                        expected: expected_len,
+                        got: parsed.results.len(),
+                    }
+                }
+                parsed
+            }
+
+            match batch_res {
+                .Err(err) => {
+                    for entry in pending {
+                        states[entry.pkg_idx].failures.push(LookupFailure {
+                            stage: LookupStage.Batch,
+                            detail: "$err",
+                        })
+                    }
+                    if config.fail_on_scanner_error {
+                        aborted_strict = true
+                    }
+                    break
+                },
+                .Ok(parsed) => {
+                    let next_pending: Vec<PendingBatchQuery> = []
+                    for i in 0..pending.len() {
+                        let entry = pending[i].clone()
+                        let result = parsed.results[i]
+                        let st_idx = entry.pkg_idx
+
+                        for stub in result.vulns {
+                            if stub.id.is_empty() {
+                                states[st_idx].failures.push(LookupFailure {
+                                    stage: LookupStage.Batch,
+                                    detail: "OSV batch result contained empty vulnerability id",
+                                })
+                                if config.fail_on_scanner_error {
+                                    aborted_strict = true
+                                }
+                            } else if states[st_idx].seen_ids.insert(stub.id.clone()) {
+                                states[st_idx].vuln_ids.push(stub.id.clone())
+                            }
+                        }
+
+                        if result.next_page_token is .Some(token) {
+                            if !token.is_empty() {
+                                if entry.seen_tokens.contains(token) {
+                                    let err = ScanError.RepeatedPageToken {
+                                        package: entry.package.name.clone(),
+                                        token: token.clone(),
+                                    }
+                                    states[st_idx].failures.push(LookupFailure {
+                                        stage: LookupStage.Pagination,
+                                        detail: "$err",
+                                    })
+                                    if config.fail_on_scanner_error {
+                                        aborted_strict = true
+                                    }
+                                } else if entry.pages_fetched + 1u64 >= max_pages {
+                                    let err = ScanError.PageBudgetExceeded {
+                                        package: entry.package.name.clone(),
+                                        max_pages,
+                                    }
+                                    states[st_idx].failures.push(LookupFailure {
+                                        stage: LookupStage.Pagination,
+                                        detail: "$err",
+                                    })
+                                    if config.fail_on_scanner_error {
+                                        aborted_strict = true
+                                    }
+                                } else if aborted_strict {
+                                    states[st_idx].failures.push(LookupFailure {
+                                        stage: LookupStage.Skipped,
+                                        detail: "continuation skipped after earlier failure in strict mode",
+                                    })
+                                } else {
+                                    let updated = entry
+                                    updated.pages_fetched = updated.pages_fetched + 1u64
+                                    updated.seen_tokens.insert(token.clone())
+                                    updated.query.page_token = Option.Some(token.clone())
+                                    next_pending.push(move updated)
+                                }
+                            }
+                        }
+                    }
+
+                    if aborted_strict && !next_pending.is_empty() {
+                        for rem in next_pending {
+                            states[rem.pkg_idx].failures.push(LookupFailure {
+                                stage: LookupStage.Skipped,
+                                detail: "continuation skipped after earlier failure in strict mode",
+                            })
+                        }
+                        break
+                    }
+                    pending = move next_pending
+                },
+            }
+        }
+
+        idx = end
+    }
+
+    // Collect unique detail IDs needed across all non-aborted (or already queried) packages.
+    let unique_id_set = Set.new<str>()
+    let unique_ids: Vec<str> = []
+    if !aborted_strict {
+        for st in states {
+            for id in st.vuln_ids {
+                if unique_id_set.insert(id.clone()) {
+                    unique_ids.push(id.clone())
+                }
+            }
+        }
+    }
+
+    let (details, failed_details) = if aborted_strict {
+        (Map.new<str, OsvVulnerability>(), Map.new<str, LookupFailure>())
+    } else {
+        fetch_vuln_details(unique_ids, config)
+    }
+
+    let lookups: Vec<PackageLookup> = []
+    for st in move states {
+        let vulns: Vec<OsvVulnerability> = []
+        let failures = st.failures
+        for id in st.vuln_ids {
+            if details.get_view(id) is .Some(v) {
+                vulns.push(v.to_owned())
+            } else if failed_details.get_view(id) is .Some(f) {
+                failures.push(f.to_owned())
+            } else if aborted_strict {
+                failures.push(LookupFailure {
+                    stage: LookupStage.Skipped,
+                    detail: "detail fetch for $id skipped after earlier failure in strict mode",
+                })
+            }
+        }
+        if failures.is_empty() {
+            lookups.push(PackageLookup.Complete {
+                package: st.package,
+                query_started_at_ms: st.query_started_at_ms,
+                vulnerabilities: move vulns,
+            })
+        } else {
+            lookups.push(PackageLookup.Incomplete {
+                package: st.package,
+                vulnerabilities: move vulns,
+                failures: move failures,
+            })
+        }
+    }
+
+    lookups
+}
+
+/// Queries OSV.dev and returns one explicit `Complete` or `Incomplete` `PackageLookup` per unique package.
+pub fn query_osv_lookups(
+    packages: Vec<PackageSpec>,
+    config: OsvConfig = OsvConfig {},
+) -> Vec<PackageLookup> needs { http.Client, std.sys.Clock } {
+    let unique = dedup_packages(packages)
+    if unique.is_empty() {
+        return []
+    }
+
+    if !config.disable_batch && unique.len() > 1u64 {
+        return query_batch_lookups(unique, config)
+    }
+
+    let lookups: Vec<PackageLookup> = []
+    let aborted_strict = false
+    for pkg in unique {
+        if aborted_strict {
+            lookups.push(PackageLookup.Incomplete {
+                package: pkg.clone(),
+                vulnerabilities: [],
+                failures: [LookupFailure {
+                    stage: LookupStage.Skipped,
+                    detail: "skipped after earlier failure in strict mode",
+                }],
+            })
+            continue
+        }
+        let res = query_single_lookup(pkg, config)
+        if config.fail_on_scanner_error && res is .Incomplete { .. } {
+            aborted_strict = true
+        }
+        lookups.push(move res)
+    }
+    lookups
+}

@@ -1,0 +1,54 @@
+namespace bun_scan
+
+test "parse_package_spec handles scoped and unscoped packages" {
+    let unscoped = parse_package_spec("lodash@4.17.20")?
+    assert unscoped == PackageSpec { name: "lodash", version: "4.17.20" }
+
+    let scoped = parse_package_spec("@babel/core@7.24.0")?
+    assert scoped == PackageSpec { name: "@babel/core", version: "7.24.0" }
+
+    assert (try parse_package_spec("no-version")).is_err()
+    assert (try parse_package_spec("@only-scope")).is_err()
+    assert (try parse_package_spec("trailing@")).is_err()
+}
+
+test "run_cli loads .bun-scan.json, respects bunReportWarnings, and scans package.json" {
+    let manifest = r#"{"dependencies":{"lodash":"^4.17.20"},"devDependencies":{"local":"workspace:*"}}"#
+    let cfg_json = r#"{"bunReportWarnings":false,"ignore":["GHSA-IGNORED"],"osv":{"apiBaseUrl":"https://osv.test/v1"}}"#
+    let osv_resp = r#"{"vulns":[{"id":"GHSA-FATAL","summary":"Critical bug","database_specific":{"severity":"CRITICAL"}},{"id":"GHSA-WARN","summary":"Low bug","database_specific":{"severity":"LOW"}},{"id":"GHSA-IGNORED","summary":"Ignored bug","database_specific":{"severity":"CRITICAL"}}]}"#
+
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: http.StubReply.Ok {
+                    status: 200u16,
+                    body: std.bytes.of_str(osv_resp),
+                },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        std.sys.Fs.make_dir_all("/proj")?
+        std.sys.write_text("/proj/package.json", manifest)?
+        std.sys.write_text("/proj/.bun-scan.json", cfg_json)?
+        let args: Vec<str> = ["scan", "/proj/package.json", "--json", "--config-dir", "/proj"]
+        let code = run_cli(args)
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        let decoded = std.json.decode<Vec<SecurityAdvisory>>(out.trim())?
+        // GHSA-IGNORED suppressed by config; GHSA-WARN logged locally due to bunReportWarnings=false!
+        assert decoded.len() == 1u64
+        assert decoded[0u64].id == "GHSA-FATAL"
+        assert decoded[0u64].package == "lodash"
+        assert decoded[0u64].level is .Fatal
+    }
+}

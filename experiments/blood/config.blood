@@ -1,0 +1,356 @@
+namespace bun_scan
+
+/// Raw OSV section inside `.bun-scan.json`.
+@derive(std.Eq, std.Show, std.Json)
+priv struct OsvFileConfig {
+    @std.Json(rename: "apiBaseUrl", omit_empty)
+    api_base_url: Option<str> = Option.None,
+    @std.Json(rename: "timeoutMs", omit_empty)
+    timeout_ms: Option<u64> = Option.None,
+    @std.Json(rename: "disableBatch", omit_empty)
+    disable_batch: Option<bool> = Option.None,
+}
+
+/// Raw npm section inside `.bun-scan.json`.
+@derive(std.Eq, std.Show, std.Json)
+priv struct NpmFileConfig {
+    @std.Json(rename: "registryUrl", omit_empty)
+    registry_url: Option<str> = Option.None,
+    @std.Json(rename: "timeoutMs", omit_empty)
+    timeout_ms: Option<u64> = Option.None,
+}
+
+/// Raw `.bun-scan.json` / `.bun-scan.config.json` document.
+@derive(std.Eq, std.Show, std.Json)
+priv struct RawConfigFile {
+    @std.Json(omit_empty)
+    source: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    ignore: Option<Vec<str>> = Option.None,
+    @std.Json(omit_empty)
+    packages: Option<Map<str, IgnorePackageRule>> = Option.None,
+    @std.Json(rename: "logLevel", omit_empty)
+    log_level: Option<str> = Option.None,
+    @std.Json(rename: "bunReportWarnings", omit_empty)
+    bun_report_warnings: Option<bool> = Option.None,
+    @std.Json(rename: "failOnScannerError", omit_empty)
+    fail_on_scanner_error: Option<bool> = Option.None,
+    @std.Json(omit_empty)
+    osv: Option<OsvFileConfig> = Option.None,
+    @std.Json(omit_empty)
+    npm: Option<NpmFileConfig> = Option.None,
+}
+
+/// Result of loading configuration along with any non-fatal warnings.
+@derive(std.Eq, std.Show)
+pub struct ConfigLoadResult {
+    pub config: AppConfig,
+    pub loaded_from: Option<str> = Option.None,
+    pub warnings: Vec<str> = [],
+}
+
+/// Outcome of evaluating ignore policy for a single finding.
+@derive(std.Eq, std.Show)
+pub enum IgnoreDecision {
+    Keep,
+    Ignored { reason: str, missing_reason: bool },
+    InvalidExpiry { raw: str },
+}
+
+priv fn parse_bool_str(v: str) -> Option<bool> {
+    if v == "true" || v == "TRUE" || v == "True" {
+        Option.Some(true)
+    } else if v == "false" || v == "FALSE" || v == "False" {
+        Option.Some(false)
+    } else {
+        Option.None
+    }
+}
+
+/// Parses an environment variable as a boolean (`"true"`/`"false"`, case-insensitive).
+pub fn parse_env_bool(name: str) -> Option<bool> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => parse_bool_str(v.trim()),
+        .None => Option.None,
+    }
+}
+
+priv fn parse_env_positive_u64(name: str) -> Option<u64> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => {
+            let trimmed = v.trim()
+            if trimmed.is_empty() { return Option.None }
+            let n = std.num.parse_u64(trimmed) ?? 0u64
+            if n > 0u64 { Option.Some(n) } else { Option.None }
+        },
+        .None => Option.None,
+    }
+}
+
+priv fn parse_source_kind(s: str) -> SourceKind {
+    match s {
+        "osv" => SourceKind.Osv,
+        "npm" => SourceKind.Npm,
+        "both" => SourceKind.Both,
+        _ => SourceKind.Osv,
+    }
+}
+
+priv fn parse_log_level(s: str) -> Option<LogLevel> {
+    if s == "debug" || s == "DEBUG" { return Option.Some(LogLevel.Debug) }
+    if s == "info" || s == "INFO" { return Option.Some(LogLevel.Info) }
+    if s == "warn" || s == "WARN" { return Option.Some(LogLevel.Warn) }
+    if s == "error" || s == "ERROR" { return Option.Some(LogLevel.Error) }
+    Option.None
+}
+
+priv fn merge_config(file: Option<RawConfigFile>) -> AppConfig needs { std.sys.Env } {
+    let env_fail_strict = parse_env_bool("BUN_SCAN_FAIL_ON_SCANNER_ERROR")
+    let env_log_level = match std.sys.Env.var("BUN_SCAN_LOG_LEVEL") {
+        .Some(v) => parse_log_level(v.trim()) ?? LogLevel.Info,
+        .None => LogLevel.Info,
+    }
+
+    let env_osv_url = match std.sys.Env.var("OSV_API_BASE_URL") {
+        .Some(v) if !v.trim().is_empty() => v.trim(),
+        _ => "https://api.osv.dev/v1",
+    }
+    let env_osv_timeout = parse_env_positive_u64("OSV_TIMEOUT_MS") ?? 30_000u64
+    let env_osv_disable_batch = parse_env_bool("OSV_DISABLE_BATCH") ?? false
+
+    let env_npm_url = match std.sys.Env.var("NPM_SCANNER_REGISTRY_URL") {
+        .Some(v) if !v.trim().is_empty() => v.trim(),
+        _ => "https://registry.npmjs.org",
+    }
+    let env_npm_timeout = parse_env_positive_u64("NPM_SCANNER_TIMEOUT_MS") ?? 30_000u64
+
+    let cfg = AppConfig {
+        source: SourceKind.Osv,
+        log_level: env_log_level,
+        bun_report_warnings: true,
+        fail_on_scanner_error: env_fail_strict ?? false,
+        ignore: IgnoreConfig {},
+        osv: OsvConfig {
+            api_base_url: env_osv_url,
+            timeout_ms: env_osv_timeout,
+            disable_batch: env_osv_disable_batch,
+            fail_on_scanner_error: env_fail_strict ?? false,
+        },
+        npm: NpmConfig {
+            registry_url: env_npm_url,
+            timeout_ms: env_npm_timeout,
+        },
+    }
+
+    if file is .Some(raw) {
+        if raw.source is .Some(s) {
+            cfg.source = parse_source_kind(s)
+        }
+        if raw.log_level is .Some(l) {
+            if parse_log_level(l) is .Some(parsed_lvl) {
+                cfg.log_level = parsed_lvl
+            }
+        }
+        if raw.bun_report_warnings is .Some(b) {
+            cfg.bun_report_warnings = b
+        }
+        // Env var BUN_SCAN_FAIL_ON_SCANNER_ERROR always overrides config file (escape hatch).
+        cfg.fail_on_scanner_error = env_fail_strict ?? (raw.fail_on_scanner_error ?? false)
+
+        if raw.ignore is .Some(ids) {
+            cfg.ignore.ids = ids.clone()
+        }
+        if raw.packages is .Some(pkgs) {
+            cfg.ignore.packages = pkgs.clone()
+        }
+        if raw.osv is .Some(f_osv) {
+            if f_osv.api_base_url is .Some(u) { cfg.osv.api_base_url = u.clone() }
+            if f_osv.timeout_ms is .Some(t) && t > 0u64 { cfg.osv.timeout_ms = t }
+            if f_osv.disable_batch is .Some(db) { cfg.osv.disable_batch = db }
+        }
+        cfg.osv.fail_on_scanner_error = cfg.fail_on_scanner_error
+        if raw.npm is .Some(f_npm) {
+            if f_npm.registry_url is .Some(u) { cfg.npm.registry_url = u.clone() }
+            if f_npm.timeout_ms is .Some(t) && t > 0u64 { cfg.npm.timeout_ms = t }
+        }
+    }
+
+    cfg
+}
+
+priv fn config_candidate_path(dir: str, filename: str) -> str {
+    if dir.is_empty() || dir == "." {
+        filename.clone()
+    } else {
+        std.path.join(dir, filename)
+    }
+}
+
+/// Loads `.bun-scan.json` or `.bun-scan.config.json` from `dir` and merges with env defaults.
+/// Precedence: defaults -> env -> file, except `BUN_SCAN_FAIL_ON_SCANNER_ERROR` overrides file.
+pub fn load_config(dir: str = ".") -> ConfigLoadResult needs { std.sys.Fs, std.sys.Env } fails { ScanError } {
+    let strict_bootstrap = parse_env_bool("BUN_SCAN_FAIL_ON_SCANNER_ERROR") ?? false
+    let candidates: Vec<str> = [".bun-scan.json", ".bun-scan.config.json"]
+    let warnings: Vec<str> = []
+
+    for filename in candidates {
+        let path = config_candidate_path(dir, filename)
+        let exists = try {
+            std.sys.Fs.exists(path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                if strict_bootstrap {
+                    fail ScanError.InvalidConfig { detail: "failed to stat config file $path" }
+                }
+                warnings.push("failed to stat config file $path")
+                false
+            },
+        }
+        if !exists {
+            continue
+        }
+
+        let raw_text_res: Result<str, ScanError> = try {
+            try {
+                std.sys.Fs.read_text(path)?
+            } catch {
+                _ => fail ScanError.InvalidConfig { detail: "failed to read config file $path" },
+            }
+        }
+        match raw_text_res {
+            .Err(err) => {
+                if strict_bootstrap { fail err }
+                warnings.push("$err")
+                continue
+            },
+            .Ok(text) => {
+                let parsed_res: Result<RawConfigFile, ScanError> = try {
+                    try {
+                        std.json.decode<RawConfigFile>(text)?
+                    } catch {
+                        _ => fail ScanError.InvalidConfig { detail: "failed to parse config file $path as JSON" },
+                    }
+                }
+                match parsed_res {
+                    .Err(err) => {
+                        if strict_bootstrap { fail err }
+                        warnings.push("$err")
+                        continue
+                    },
+                    .Ok(raw_cfg) => {
+                        return ConfigLoadResult {
+                            config: merge_config(Option.Some(raw_cfg)),
+                            loaded_from: Option.Some(path),
+                            warnings,
+                        }
+                    },
+                }
+            },
+        }
+    }
+
+    ConfigLoadResult {
+        config: merge_config(Option.None),
+        loaded_from: Option.None,
+        warnings,
+    }
+}
+
+/// Parses an ISO 8601 expiry date (`YYYY-MM-DD`) or RFC 3339 timestamp into Unix epoch nanoseconds.
+/// Rejects invalid calendar dates such as `2026-02-30`.
+pub fn parse_expiry_ns(until: str) -> Option<i64> {
+    let trimmed = until.trim()
+    if trimmed.is_empty() { return Option.None }
+
+    // 1. Exact YYYY-MM-DD (midnight UTC, matching JS Date.parse("YYYY-MM-DD"))
+    let date_res = try std.time.parse_date(trimmed)
+    if date_res is .Ok(d) {
+        let days = std.time.days_from_civil(d)
+        return Option.Some(days * 86_400_000_000_000i64)
+    }
+
+    // 2. Full RFC 3339 timestamp (e.g. 2026-12-31T23:59:59Z or +02:00)
+    let rfc_res = try std.time.parse_rfc3339(trimmed)
+    if rfc_res is .Ok(ts) {
+        return Option.Some(ts.ns)
+    }
+
+    // 3. Support ISO 8601 without seconds (e.g. YYYY-MM-DDTHH:MMZ or YYYY-MM-DDTHH:MM+02:00)
+    if trimmed.len() >= 17u64 && trimmed.byte(10u64) == 84u8 && trimmed.byte(13u64) == 58u8 {
+        let tz_byte = trimmed.byte(16u64)
+        if tz_byte == 90u8 || tz_byte == 43u8 || tz_byte == 45u8 { // 'Z', '+', '-'
+            let head = trimmed[0u64..16u64].clone()
+            let tail = trimmed[16u64..trimmed.len()].clone()
+            let with_secs = "${head}:00${tail}"
+            let retry_res = try std.time.parse_rfc3339(with_secs)
+            if retry_res is .Ok(ts) {
+                return Option.Some(ts.ns)
+            }
+        }
+    }
+
+    Option.None
+}
+
+priv fn find_matching_id(vuln_id: str, aliases: Vec<str>, candidates: Vec<str>) -> Option<str> {
+    if candidates.contains(vuln_id) {
+        return Option.Some(vuln_id.clone())
+    }
+    for alias in aliases {
+        if candidates.contains(alias) {
+            return Option.Some(alias.clone())
+        }
+    }
+    Option.None
+}
+
+/// Evaluates whether a vulnerability should be ignored under `ignore` using `std.sys.Clock`.
+pub fn check_ignore(
+    vuln_id: str,
+    aliases: Vec<str>,
+    package_name: str,
+    ignore: IgnoreConfig,
+) -> IgnoreDecision needs { std.sys.Clock } {
+    if find_matching_id(vuln_id, aliases, ignore.ids) is .Some(matched_id) {
+        return IgnoreDecision.Ignored {
+            reason: "globally ignored ($matched_id)",
+            missing_reason: false,
+        }
+    }
+
+    let rule = match ignore.packages.get_view(package_name) {
+        .Some(r) => r.to_owned(),
+        .None => return IgnoreDecision.Keep,
+    }
+
+    if rule.until is .Some(until_raw) {
+        match parse_expiry_ns(until_raw) {
+            .None => return IgnoreDecision.InvalidExpiry { raw: until_raw.clone() },
+            .Some(expiry_ns) => {
+                if expiry_ns < std.time.wall_ns() {
+                    return IgnoreDecision.Keep
+                }
+            },
+        }
+    }
+
+    // Empty vulnerabilities list with a package entry ignores nothing (matches TS Set semantics).
+    let matched_pkg_id = match find_matching_id(vuln_id, aliases, rule.vulnerabilities) {
+        .Some(id) => id,
+        .None => return IgnoreDecision.Keep,
+    }
+
+    match rule.reason {
+        .Some(r) if !r.trim().is_empty() => {
+            let trimmed = r.trim()
+            IgnoreDecision.Ignored {
+                reason: "package rule: $trimmed",
+                missing_reason: false,
+            }
+        },
+        _ => IgnoreDecision.Ignored {
+            reason: "ignored for $package_name ($matched_pkg_id)",
+            missing_reason: true,
+        },
+    }
+}

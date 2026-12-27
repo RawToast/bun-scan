@@ -1,0 +1,131 @@
+namespace bun_scan
+
+test "processor applies ignores before deduplication and records ignored reasons" {
+    let pkg1 = PackageSpec { name: "lodash", version: "4.17.20" }
+    let pkg2 = PackageSpec { name: "lodash", version: "4.17.19" }
+    let pkg3 = PackageSpec { name: "other-pkg", version: "1.0.0" }
+
+    let vuln1 = OsvVulnerability {
+        id: "GHSA-1",
+        summary: Option.Some("Command Injection"),
+        aliases: ["CVE-2021-23337"],
+        database_specific: Option.Some(OsvDatabaseSpecific { severity: Option.Some("HIGH") }),
+    }
+    let vuln2 = OsvVulnerability {
+        id: "GHSA-2",
+        summary: Option.Some("Other bug"),
+        aliases: ["CVE-2022-9999"],
+    }
+
+    let matches: Vec<OsvMatch> = [
+        OsvMatch { package: pkg1.clone(), vulnerability: vuln1.clone() },
+        OsvMatch { package: pkg2, vulnerability: vuln1.clone() },
+        OsvMatch { package: pkg1, vulnerability: vuln2.clone() },
+        OsvMatch { package: pkg3, vulnerability: vuln2 },
+    ]
+
+    let pkg_rules = Map.new<str, IgnorePackageRule>()
+    pkg_rules.insert("other-pkg", IgnorePackageRule {
+        vulnerabilities: ["GHSA-2"],
+        reason: Option.Some("not reachable"),
+    })
+
+    provide { std.sys.Clock.Test } {
+        let all = process_matches(matches)
+        assert all.len() == 3u64
+
+        let outcome = process_matches_with_report(
+            matches,
+            IgnoreConfig {
+                ids: ["CVE-2021-23337"],
+                packages: move pkg_rules,
+            },
+        )
+        assert outcome.advisories.len() == 1u64
+        assert outcome.advisories[0u64].id == "GHSA-2"
+        assert outcome.advisories[0u64].package == "lodash"
+        assert outcome.ignored.len() == 2u64
+    }
+}
+
+test "deduplication is order-independent and preserves highest severity with merged aliases" {
+    let warn_a = SecurityAdvisory {
+        id: "GHSA-AAA",
+        package: "lodash",
+        level: AdvisoryLevel.Warn,
+        message: "Older cached snapshot",
+        url: Option.Some("https://example.com/a"),
+        aliases: ["CVE-2021-1000"],
+    }
+    let fatal_b = SecurityAdvisory {
+        id: "GHSA-AAA",
+        package: "lodash",
+        level: AdvisoryLevel.Fatal,
+        message: "Upgraded live snapshot",
+        aliases: ["CVE-2021-1000", "SNYK-JS-LODASH-1"],
+    }
+    let bridged = SecurityAdvisory {
+        id: "CVE-2021-1000",
+        package: "lodash",
+        level: AdvisoryLevel.Warn,
+        message: "Alias entry from another source",
+        aliases: ["GHSA-EXTRA"],
+    }
+
+    let order_1 = deduplicate_advisories([warn_a.clone(), fatal_b.clone(), bridged.clone()])
+    let order_2 = deduplicate_advisories([bridged, fatal_b, warn_a])
+
+    assert order_1.len() == 1u64
+    assert order_2.len() == 1u64
+    assert order_1 == order_2
+    assert order_1[0u64].level is .Fatal
+    assert order_1[0u64].aliases.contains("CVE-2021-1000")
+    assert order_1[0u64].aliases.contains("SNYK-JS-LODASH-1")
+    assert order_1[0u64].aliases.contains("GHSA-EXTRA")
+    // URL preserved from lower-severity duplicate when winner lacked one
+    assert order_1[0u64].url == Option.Some("https://example.com/a")
+}
+
+test "URL prioritization prefers advisory, then CVE host, then fallback" {
+    let with_advisory = OsvVulnerability {
+        id: "V1",
+        references: [
+            OsvReference { kind: Option.Some("WEB"), url: "https://example.com/blog" },
+            OsvReference { kind: Option.Some("WEB"), url: "https://nvd.nist.gov/vuln/detail/CVE-1" },
+            OsvReference { kind: Option.Some("ADVISORY"), url: "https://github.com/advisories/GHSA-1" },
+        ],
+    }
+    assert best_vulnerability_url(with_advisory) == Option.Some("https://github.com/advisories/GHSA-1")
+
+    let with_cve = OsvVulnerability {
+        id: "V2",
+        references: [
+            OsvReference { kind: Option.Some("WEB"), url: "https://example.com/blog" },
+            OsvReference { kind: Option.Some("WEB"), url: "https://nvd.nist.gov/vuln/detail/CVE-2" },
+        ],
+    }
+    assert best_vulnerability_url(with_cve) == Option.Some("https://nvd.nist.gov/vuln/detail/CVE-2")
+
+    let fallback = OsvVulnerability {
+        id: "V3",
+        references: [
+            OsvReference { kind: Option.Some("WEB"), url: "https://example.com/only" },
+        ],
+    }
+    assert best_vulnerability_url(fallback) == Option.Some("https://example.com/only")
+}
+
+test "description prefers summary and truncates long details" {
+    let with_summary = OsvVulnerability {
+        id: "D1",
+        summary: Option.Some("  Short summary  "),
+        details: Option.Some("Longer details"),
+    }
+    assert best_vulnerability_description(with_summary) == Option.Some("Short summary")
+
+    let long_sentence = OsvVulnerability {
+        id: "D2",
+        details: Option.Some("First sentence is concise. This second sentence goes on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on."),
+    }
+    assert best_vulnerability_description(long_sentence) == Option.Some("First sentence is concise.")
+}

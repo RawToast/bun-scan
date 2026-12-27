@@ -1,0 +1,98 @@
+namespace bun_scan
+
+priv fn make_vuln_db(sev: str) -> OsvVulnerability {
+    OsvVulnerability {
+        id: "TEST",
+        database_specific: Option.Some(OsvDatabaseSpecific { severity: Option.Some(sev.clone()) }),
+    }
+}
+
+priv fn make_vuln_cvss(kind: str, score: str) -> OsvVulnerability {
+    OsvVulnerability {
+        id: "TEST",
+        severity: [OsvSeverity { kind: kind.clone(), score: score.clone() }],
+    }
+}
+
+test "database_specific severity mapping" {
+    assert map_severity_to_level(make_vuln_db("CRITICAL")) is .Fatal
+    assert map_severity_to_level(make_vuln_db("HIGH")) is .Fatal
+    assert map_severity_to_level(make_vuln_db("MEDIUM")) is .Warn
+    assert map_severity_to_level(make_vuln_db("LOW")) is .Warn
+    assert map_severity_to_level(make_vuln_db("UNKNOWN")) is .Warn
+}
+
+test "numeric CVSS thresholds and max selection" {
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V3", "7.5")) is .Fatal
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V3", "7.0")) is .Fatal
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V3", "6.9")) is .Warn
+
+    let multi = OsvVulnerability {
+        id: "MULTI",
+        severity: [
+            OsvSeverity { kind: "CVSS_V2", score: "5.0" },
+            OsvSeverity { kind: "CVSS_V3", score: "8.0" },
+        ],
+    }
+    assert map_severity_to_level(multi) is .Fatal
+}
+
+test "CVSS v2 and v3 vector scoring matches spec" {
+    // CVSS v2 max score = 10.0
+    assert score_cvss_v2("AV:N/AC:L/Au:N/C:C/I:C/A:C")? == 10.0
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V2", "AV:N/AC:L/Au:N/C:C/I:C/A:C")) is .Fatal
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V2", "AV:L/AC:H/Au:M/C:P/I:N/A:N")) is .Warn
+
+    // CVSS v3.1 critical = 9.8
+    assert score_cvss_v3("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")? == 9.8
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V3", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")) is .Fatal
+
+    // CVSS v3.0 scope changed critical = 10.0
+    assert score_cvss_v3("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H")? == 10.0
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V3", "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H")) is .Fatal
+
+    // CVSS v3.1 low severity
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V3", "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N")) is .Warn
+
+    // CVSS v4.0 base scoring (max critical = 10.0, zero impact = 0.0)
+    assert score_cvss_v4_base("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H")? == 10.0
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H")) is .Fatal
+    assert score_cvss_v4_base("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N")? == 0.0
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N")) is .Warn
+}
+
+test "CVSS v4.0 validates optional metrics and scores base metrics only" {
+    let base = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:L/VA:H/SC:N/SI:N/SA:N"
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V4", "${base}/E:U")) is .Fatal
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V4", "${base}/MVC:N/MVI:N/MVA:N")) is .Fatal
+    assert map_severity_to_level(make_vuln_cvss("CVSS_V4", "${base}/E:invalid")) is .Warn
+}
+
+test "malformed CVSS inputs never produce fatal" {
+    let malformed: Vec<str> = [
+        "9.8garbage",
+        "11",
+        "Infinity",
+        "CVSS:3.1/AV:N/9.8",
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/9.8",
+    ]
+    for score in malformed {
+        assert map_severity_to_level(make_vuln_cvss("CVSS_V3", score)) is .Warn
+    }
+}
+
+test "database_specific priority and fallback" {
+    let db_fatal_low_cvss = OsvVulnerability {
+        id: "PRIO-1",
+        database_specific: Option.Some(OsvDatabaseSpecific { severity: Option.Some("CRITICAL") }),
+        severity: [OsvSeverity { kind: "CVSS_V3", score: "3.0" }],
+    }
+    assert map_severity_to_level(db_fatal_low_cvss) is .Fatal
+
+    let db_low_high_cvss = OsvVulnerability {
+        id: "PRIO-2",
+        database_specific: Option.Some(OsvDatabaseSpecific { severity: Option.Some("LOW") }),
+        severity: [OsvSeverity { kind: "CVSS_V3", score: "9.0" }],
+    }
+    assert map_severity_to_level(db_low_high_cvss) is .Fatal
+}

@@ -1,0 +1,138 @@
+namespace bun_scan
+
+/// OSV package identifier.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvPackage {
+    pub name: str,
+    pub ecosystem: str = "npm",
+    @std.Json(omit_empty)
+    pub purl: Option<str> = Option.None,
+}
+
+/// Single query in `/v1/query` or `/v1/querybatch`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvQuery {
+    @std.Json(omit_empty)
+    pub package: Option<OsvPackage> = Option.None,
+    @std.Json(omit_empty)
+    pub version: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub page_token: Option<str> = Option.None,
+}
+
+/// Request body for `/v1/querybatch`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvBatchQuery {
+    pub queries: Vec<OsvQuery>,
+}
+
+/// Compact vulnerability stub returned by `/v1/querybatch`.
+/// Strict envelope (`deny_unknown_fields`) rejects wrong-endpoint or error shapes.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct OsvBatchVuln {
+    pub id: str,
+    pub modified: str = "",
+}
+
+/// One entry in `/v1/querybatch` results array.
+/// Genuine `{}` is valid (defaults to empty `vulns` and `.None` token), while `{"error":...}` fails.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct OsvBatchResult {
+    pub vulns: Vec<OsvBatchVuln> = [],
+    @std.Json(omit_empty)
+    pub next_page_token: Option<str> = Option.None,
+}
+
+/// Response body from `/v1/querybatch`.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct OsvBatchResponse {
+    pub results: Vec<OsvBatchResult> = [],
+}
+
+/// OSV range event (`introduced`, `fixed`, or `last_affected`).
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvRangeEvent {
+    @std.Json(omit_empty)
+    pub introduced: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub fixed: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub last_affected: Option<str> = Option.None,
+}
+
+/// OSV version range entry.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvRange {
+    @std.Json(rename: "type")
+    pub kind: str,
+    @std.Json(omit_empty)
+    pub repo: Option<str> = Option.None,
+    pub events: Vec<OsvRangeEvent> = [],
+}
+
+/// Affected package entry inside an OSV vulnerability record.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvAffected {
+    pub package: OsvPackage,
+    pub ranges: Vec<OsvRange> = [],
+    pub versions: Vec<str> = [],
+}
+
+/// Reference link attached to an OSV vulnerability.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvReference {
+    @std.Json(rename: "type", omit_empty)
+    pub kind: Option<str> = Option.None,
+    pub url: str,
+}
+
+/// CVSS or custom severity entry.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvSeverity {
+    @std.Json(rename: "type")
+    pub kind: str,
+    pub score: str,
+}
+
+/// Subset of `database_specific` fields used for severity mapping.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvDatabaseSpecific {
+    @std.Json(omit_empty)
+    pub severity: Option<str> = Option.None,
+}
+
+/// Full OSV vulnerability record returned by `/v1/query` and `/v1/vulns/{id}`.
+/// Keeps unknown fields allowed so extra advisory metadata does not break decoding.
+@derive(std.Eq, std.Show, std.Json)
+pub struct OsvVulnerability {
+    pub id: str,
+    @std.Json(omit_empty)
+    pub summary: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub details: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub modified: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub published: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub withdrawn: Option<str> = Option.None,
+    pub aliases: Vec<str> = [],
+    pub affected: Vec<OsvAffected> = [],
+    pub references: Vec<OsvReference> = [],
+    @std.Json(omit_empty)
+    pub database_specific: Option<OsvDatabaseSpecific> = Option.None,
+    pub severity: Vec<OsvSeverity> = [],
+}
+
+/// Response body from `/v1/query`.
+/// Strict envelope rejects `{"error":...}` while allowing genuine `{}`.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct OsvQueryResponse {
+    pub vulns: Vec<OsvVulnerability> = [],
+    @std.Json(omit_empty)
+    pub next_page_token: Option<str> = Option.None,
+}

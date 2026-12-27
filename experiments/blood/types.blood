@@ -1,0 +1,164 @@
+namespace bun_scan
+
+/// A package name and resolved version to scan.
+@derive(std.Eq, std.Show, std.Json)
+pub struct PackageSpec {
+    pub name: str,
+    pub version: str,
+}
+
+/// Vulnerability data source selection.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum SourceKind {
+    Osv,
+    Npm,
+    Both,
+}
+
+/// Logging verbosity level.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// Severity level reported for a security advisory.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum AdvisoryLevel {
+    Fatal,
+    Warn,
+}
+
+/// Normalized security advisory emitted by the scanner.
+@derive(std.Eq, std.Show, std.Json)
+pub struct SecurityAdvisory {
+    pub id: str,
+    pub package: str,
+    pub level: AdvisoryLevel,
+    pub message: str,
+    @std.Json(omit_empty)
+    pub url: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub description: Option<str> = Option.None,
+    pub aliases: Vec<str> = [],
+}
+
+/// Record of an advisory suppressed by ignore rules.
+@derive(std.Eq, std.Show, std.Json)
+pub struct IgnoredFinding {
+    pub id: str,
+    pub package: str,
+    pub reason: str,
+}
+
+/// Stage where an individual package lookup failed.
+@derive(Copy, std.Eq, std.Show)
+pub enum LookupStage {
+    Query,
+    Batch,
+    Pagination,
+    Detail,
+    Skipped,
+}
+
+/// Structured failure attached to an incomplete `PackageLookup`.
+@derive(std.Eq, std.Show)
+pub struct LookupFailure {
+    pub stage: LookupStage,
+    pub detail: str,
+}
+
+/// Per-package OSV lookup result distinguishing clean empty lookups from incomplete ones.
+@derive(std.Eq, std.Show)
+pub enum PackageLookup {
+    Complete {
+        package: PackageSpec,
+        query_started_at_ms: i64,
+        vulnerabilities: Vec<OsvVulnerability>,
+    },
+    Incomplete {
+        package: PackageSpec,
+        vulnerabilities: Vec<OsvVulnerability>,
+        failures: Vec<LookupFailure>,
+    },
+}
+
+/// Typed scanner failures surfaced through Blood's `fails` channel.
+@derive(std.Eq, std.Show)
+pub enum ScanError {
+    Http { path: str, detail: str },
+    HttpStatus { path: str, status: u16 },
+    Decode { path: str, detail: str },
+    BatchLengthMismatch { expected: u64, got: u64 },
+    DetailIdMismatch { expected: str, got: str },
+    RepeatedPageToken { package: str, token: str },
+    PageBudgetExceeded { package: str, max_pages: u64 },
+    IncompleteScan { incomplete_count: u64, detail: str },
+    InvalidPackageSpec { raw: str },
+    InvalidConfig { detail: str },
+}
+
+/// OSV client configuration.
+@derive(std.Eq, std.Show)
+pub struct OsvConfig {
+    pub api_base_url: str = "https://api.osv.dev/v1",
+    pub timeout_ms: u64 = 30_000,
+    pub disable_batch: bool = false,
+    pub fail_on_scanner_error: bool = false,
+    pub max_batch_size: u64 = 1_000,
+    pub max_concurrent_details: u64 = 10,
+    pub max_retries: u64 = 2,
+    pub retry_delay_ms: u64 = 1_000,
+    pub max_pages: u64 = 100,
+}
+
+/// npm Registry source configuration.
+@derive(std.Eq, std.Show)
+pub struct NpmConfig {
+    pub registry_url: str = "https://registry.npmjs.org",
+    pub timeout_ms: u64 = 30_000,
+}
+
+/// Package-specific ignore rule with optional expiry and reason.
+@derive(std.Eq, std.Show, std.Json)
+pub struct IgnorePackageRule {
+    pub vulnerabilities: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub until: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub reason: Option<str> = Option.None,
+}
+
+/// Full ignore policy: global advisory IDs plus per-package rules.
+@derive(std.Eq, std.Show)
+pub struct IgnoreConfig {
+    pub ids: Vec<str> = [],
+    pub packages: Map<str, IgnorePackageRule> = Map.new<str, IgnorePackageRule>(),
+}
+
+/// Resolved application configuration (defaults + env + config file).
+@derive(std.Eq, std.Show)
+pub struct AppConfig {
+    pub source: SourceKind = SourceKind.Osv,
+    pub log_level: LogLevel = LogLevel.Info,
+    pub bun_report_warnings: bool = true,
+    pub fail_on_scanner_error: bool = false,
+    pub ignore: IgnoreConfig = IgnoreConfig {},
+    pub osv: OsvConfig = OsvConfig {},
+    pub npm: NpmConfig = NpmConfig {},
+}
+
+/// Result of scanning packages, tracking advisories, suppressions, completeness, and warnings.
+@derive(std.Eq, std.Show)
+pub struct ScanReport {
+    pub advisories: Vec<SecurityAdvisory> = [],
+    pub ignored: Vec<IgnoredFinding> = [],
+    pub warnings: Vec<str> = [],
+    pub complete_packages: u64 = 0u64,
+    pub incomplete_packages: u64 = 0u64,
+}

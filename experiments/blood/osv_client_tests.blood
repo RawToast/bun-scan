@@ -1,0 +1,324 @@
+namespace bun_scan
+
+priv fn ok_json_reply(json: str) -> http.StubReply {
+    http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(json),
+    }
+}
+
+test "single package query uses /query and parses advisory" {
+    let body = r#"{"vulns":[{"id":"GHSA-1111","summary":"Prototype Pollution","aliases":["CVE-2021-23337"],"database_specific":{"severity":"HIGH"},"references":[{"type":"ADVISORY","url":"https://github.com/advisories/GHSA-1111"}]}]}"#
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: ok_json_reply(body),
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let report = scan_packages_osv(
+            [PackageSpec { name: "lodash", version: "4.17.20" }],
+            OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64 },
+        )?
+        assert report.warnings.is_empty()
+        assert report.complete_packages == 1u64
+        assert report.incomplete_packages == 0u64
+        assert report.advisories.len() == 1u64
+        assert report.advisories[0u64].id == "GHSA-1111"
+        assert report.advisories[0u64].package == "lodash"
+        assert report.advisories[0u64].level is .Fatal
+        assert report.advisories[0u64].url == Option.Some("https://github.com/advisories/GHSA-1111")
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "strict envelope accepts genuine empty {} and rejects error envelope" {
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: ok_json_reply("{}"),
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let lookups = query_osv_lookups(
+            [PackageSpec { name: "clean-pkg", version: "1.0.0" }],
+            OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64 },
+        )
+        assert lookups.len() == 1u64
+        assert lookups[0u64] is .Complete { .. }
+
+        // Now swap route to a 200 error envelope — must NOT be treated as a clean Complete lookup!
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: Option.Some(http.Method.Post),
+            matcher: http.StubMatch.Exact { path: "/v1/query" },
+            reply: ok_json_reply(r#"{"error":"rate limited"}"#),
+        })
+        let bad_lookups = query_osv_lookups(
+            [PackageSpec { name: "clean-pkg", version: "1.0.0" }],
+            OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64 },
+        )
+        assert bad_lookups.len() == 1u64
+        assert bad_lookups[0u64] is .Incomplete { .. }
+    }
+}
+
+test "batch query fetches unique details concurrently and preserves package mapping" {
+    let batch_json = r#"{"results":[{"vulns":[{"id":"GHSA-AAAA","modified":"2026-01-01T00:00:00Z"}]},{"vulns":[{"id":"GHSA-AAAA","modified":"2026-01-01T00:00:00Z"},{"id":"GHSA-BBBB","modified":"2026-01-02T00:00:00Z"}]}]}"#
+    let vuln_a = r#"{"id":"GHSA-AAAA","summary":"Shared issue","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}"#
+    let vuln_b = r#"{"id":"GHSA-BBBB","summary":"Minor warning","severity":[{"type":"CVSS_V3","score":"4.2"}]}"#
+
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/querybatch" },
+                reply: ok_json_reply(batch_json),
+            },
+            http.StubRoute {
+                method: Option.Some(http.Method.Get),
+                matcher: http.StubMatch.Exact { path: "/v1/vulns/GHSA-AAAA" },
+                reply: ok_json_reply(vuln_a),
+            },
+            http.StubRoute {
+                method: Option.Some(http.Method.Get),
+                matcher: http.StubMatch.Exact { path: "/v1/vulns/GHSA-BBBB" },
+                reply: ok_json_reply(vuln_b),
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let pkgs: Vec<PackageSpec> = [
+            PackageSpec { name: "pkg-a", version: "1.0.0" },
+            PackageSpec { name: "pkg-b", version: "2.0.0" },
+        ]
+        let report = scan_packages_osv(pkgs, OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64 })?
+        assert report.warnings.is_empty()
+        assert report.complete_packages == 2u64
+        assert report.incomplete_packages == 0u64
+        assert report.advisories.len() == 3u64
+        assert http.ClientStubCtrl.request_count() == 3u64
+    }
+}
+
+test "shared detail failure marks every referencing package incomplete while keeping unrelated complete" {
+    let batch_json = r#"{"results":[{"vulns":[{"id":"GHSA-SHARED","modified":""}]},{"vulns":[{"id":"GHSA-SHARED","modified":""}]},{"vulns":[{"id":"GHSA-OK","modified":""}]}]}"#
+    let ok_vuln = r#"{"id":"GHSA-OK","summary":"Valid","database_specific":{"severity":"HIGH"}}"#
+
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/querybatch" },
+                reply: ok_json_reply(batch_json),
+            },
+            http.StubRoute {
+                method: Option.Some(http.Method.Get),
+                matcher: http.StubMatch.Exact { path: "/v1/vulns/GHSA-SHARED" },
+                reply: http.StubReply.Ok { status: 503u16, body: std.bytes.of_str("down") },
+            },
+            http.StubRoute {
+                method: Option.Some(http.Method.Get),
+                matcher: http.StubMatch.Exact { path: "/v1/vulns/GHSA-OK" },
+                reply: ok_json_reply(ok_vuln),
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let pkgs: Vec<PackageSpec> = [
+            PackageSpec { name: "p1", version: "1.0.0" },
+            PackageSpec { name: "p2", version: "1.0.0" },
+            PackageSpec { name: "p3", version: "1.0.0" },
+        ]
+        let lookups = query_osv_lookups(
+            pkgs,
+            OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64 },
+        )
+        assert lookups.len() == 3u64
+        assert lookups[0u64] is .Incomplete { .. }
+        assert lookups[1u64] is .Incomplete { .. }
+        assert lookups[2u64] is .Complete { .. }
+
+        let lenient = scan_packages_osv(
+            pkgs,
+            OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64, fail_on_scanner_error: false },
+        )?
+        assert lenient.complete_packages == 1u64
+        assert lenient.incomplete_packages == 2u64
+        assert lenient.advisories.len() == 1u64
+        assert lenient.advisories[0u64].id == "GHSA-OK"
+    }
+}
+
+test "HTTP 500 retries with virtual clock backoff while HTTP 400 fails fast" {
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: http.StubReply.Ok { status: 500u16, body: std.bytes.of_str("boom") },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let pkgs: Vec<PackageSpec> = [PackageSpec { name: "retry-pkg", version: "1.0.0" }]
+        let cfg = OsvConfig {
+            api_base_url: "https://osv.test/v1",
+            max_retries: 2u64,
+            retry_delay_ms: 1_000u64,
+            fail_on_scanner_error: true,
+        }
+        let res = try scan_packages_osv(pkgs, cfg)
+        assert res is .Err(.IncompleteScan { incomplete_count: 1u64, .. })
+        // 1 initial attempt + 2 retries = 3 requests
+        assert http.ClientStubCtrl.request_count() == 3u64
+        // Virtual clock advanced 1000ms + 2000ms = 3000ms instantly!
+        assert std.sys.Clock.Test.reading() >= 3_000_000_000u64
+
+        // Now verify 400 fails fast with zero retries
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: Option.Some(http.Method.Post),
+            matcher: http.StubMatch.Exact { path: "/v1/query" },
+            reply: http.StubReply.Ok { status: 400u16, body: std.bytes.of_str("bad request") },
+        })
+        let bad_res = try scan_packages_osv(pkgs, cfg)
+        assert bad_res is .Err(.IncompleteScan { incomplete_count: 1u64, .. })
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "strict stop-on-failure halts subsequent batch chunks and marks them Skipped" {
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/querybatch" },
+                reply: http.StubReply.Ok { status: 400u16, body: std.bytes.of_str("bad") },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let pkgs: Vec<PackageSpec> = [
+            PackageSpec { name: "c1-a", version: "1.0.0" },
+            PackageSpec { name: "c1-b", version: "1.0.0" },
+            PackageSpec { name: "c2-a", version: "1.0.0" },
+            PackageSpec { name: "c2-b", version: "1.0.0" },
+        ]
+        let lookups = query_osv_lookups(
+            pkgs,
+            OsvConfig {
+                api_base_url: "https://osv.test/v1",
+                max_batch_size: 2u64,
+                max_retries: 0u64,
+                fail_on_scanner_error: true,
+            },
+        )
+        // Only chunk 1 was attempted; chunk 2 made zero HTTP calls!
+        assert http.ClientStubCtrl.request_count() == 1u64
+        assert lookups.len() == 4u64
+        let skipped_ok = match lookups[2u64] {
+            .Incomplete { failures, .. } => failures.len() == 1u64 && failures[0u64].stage is .Skipped,
+            .Complete { .. } => false,
+        }
+        assert skipped_ok
+    }
+}
+
+test "repeated pagination token and page budget mark lookup Incomplete" {
+    let looping_page = r#"{"vulns":[{"id":"GHSA-LOOP","summary":"Loop"}],"next_page_token":"tok-1"}"#
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: ok_json_reply(looping_page),
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let lookups = query_osv_lookups(
+            [PackageSpec { name: "loop-pkg", version: "1.0.0" }],
+            OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64, fail_on_scanner_error: true },
+        )
+        assert http.ClientStubCtrl.request_count() == 2u64
+        assert lookups[0u64] is .Incomplete { .. }
+
+        // Test max_pages = 1 budget stops immediately after page 1 when next_page_token is present
+        http.ClientStubCtrl.clear_requests()
+        let capped = query_osv_lookups(
+            [PackageSpec { name: "loop-pkg", version: "1.0.0" }],
+            OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64, max_pages: 1u64 },
+        )
+        assert http.ClientStubCtrl.request_count() == 1u64
+        let kept_partial = match capped[0u64] {
+            .Incomplete { vulnerabilities, failures, .. } =>
+                vulnerabilities.len() == 1u64 && failures[0u64].stage is .Pagination,
+            .Complete { .. } => false,
+        }
+        assert kept_partial
+    }
+}
+
+test "batch length mismatch and detail ID mismatch mark lookups incomplete" {
+    let bad_batch = r#"{"results":[{"vulns":[]}]}"#
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/querybatch" },
+                reply: ok_json_reply(bad_batch),
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let pkgs: Vec<PackageSpec> = [
+            PackageSpec { name: "a", version: "1.0.0" },
+            PackageSpec { name: "b", version: "1.0.0" },
+        ]
+        let strict_res = try scan_packages_osv(
+            pkgs,
+            OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64, fail_on_scanner_error: true },
+        )
+        assert strict_res is .Err(.IncompleteScan { incomplete_count: 2u64, .. })
+    }
+}

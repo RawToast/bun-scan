@@ -1,0 +1,260 @@
+namespace bun_scan
+
+/// Parsed SemVer 2.0.0 version (build metadata stripped per precedence rules).
+@derive(std.Eq, std.Show)
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub prerelease: Vec<str> = [],
+}
+
+/// Invalid SemVer string error.
+@derive(std.Eq, std.Show)
+pub struct BadSemVer {
+    pub raw: str,
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if !is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn is_valid_prerelease_ident(s: str) -> bool {
+    if s.is_empty() { return false }
+    let all_digits = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let is_digit = is_ascii_digit(b)
+        let is_alpha = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        let is_dash = b == 45u8
+        if !is_digit && !is_alpha && !is_dash { return false }
+        if !is_digit { all_digits = false }
+    }
+    // SemVer 2.0: numeric prerelease identifiers MUST NOT include leading zeroes.
+    if all_digits && s.len() > 1u64 && s.byte(0u64) == 48u8 {
+        return false
+    }
+    true
+}
+
+priv fn parse_numeric_part(s: str, raw: str) -> u64 fails { BadSemVer } {
+    if !is_all_digits(s) { fail BadSemVer { raw: raw.clone() } }
+    if s.len() > 1u64 && s.byte(0u64) == 48u8 { fail BadSemVer { raw: raw.clone() } }
+    try { std.num.parse_u64(s)? } catch { _ => fail BadSemVer { raw: raw.clone() } }
+}
+
+priv fn compare_ascii(a: str, b: str) -> Ordering {
+    let min_len = std.num.min(a.len(), b.len())
+    for i in 0..min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb { return Ordering.Less }
+        if ba > bb { return Ordering.Greater }
+    }
+    if a.len() < b.len() { return Ordering.Less }
+    if a.len() > b.len() { return Ordering.Greater }
+    Ordering.Equal
+}
+
+priv fn compare_u64(a: u64, b: u64) -> Ordering {
+    if a < b { return Ordering.Less }
+    if a > b { return Ordering.Greater }
+    Ordering.Equal
+}
+
+priv fn compare_prerelease_ident(a: str, b: str) -> Ordering {
+    let a_num = is_all_digits(a)
+    let b_num = is_all_digits(b)
+    if a_num && b_num {
+        let na = std.num.parse_u64(a) ?? 0u64
+        let nb = std.num.parse_u64(b) ?? 0u64
+        return compare_u64(na, nb)
+    }
+    if a_num && !b_num { return Ordering.Less }
+    if !a_num && b_num { return Ordering.Greater }
+    compare_ascii(a, b)
+}
+
+/// Parses a strict SemVer 2.0.0 string.
+pub fn parse_semver(raw: str) -> SemVer fails { BadSemVer } {
+    if raw.is_empty() { fail BadSemVer { raw: raw.clone() } }
+
+    // Strip +build metadata if present (validating it is non-empty).
+    let without_build: str = try {
+        let plus = raw.find("+")?
+        let build_part = raw[plus + 1u64..raw.len()]
+        if build_part.is_empty() { fail BadSemVer { raw: raw.clone() } }
+        raw[0u64..plus].clone()
+    } catch {
+        NotFound { .. } => raw.clone(),
+        _ => ?,
+    }
+
+    // Split optional -prerelease.
+    let core_part: str = without_build.clone()
+    let prerelease: Vec<str> = []
+    let dash_pos: Option<u64> = try {
+        Option.Some(without_build.find("-")?)
+    } catch {
+        NotFound { .. } => Option.None,
+    }
+    if dash_pos is .Some(dash) {
+        core_part = without_build[0u64..dash].clone()
+        let pre_str = without_build[dash + 1u64..without_build.len()].clone()
+        if pre_str.is_empty() { fail BadSemVer { raw: raw.clone() } }
+        let idents = pre_str.split(".")
+        for ident in move idents {
+            if !is_valid_prerelease_ident(ident) {
+                fail BadSemVer { raw: raw.clone() }
+            }
+            prerelease.push(move ident)
+        }
+    }
+
+    let parts = core_part.split(".")
+    if parts.len() != 3u64 { fail BadSemVer { raw: raw.clone() } }
+    let major = parse_numeric_part(parts[0u64], raw)?
+    let minor = parse_numeric_part(parts[1u64], raw)?
+    let patch = parse_numeric_part(parts[2u64], raw)?
+
+    SemVer { major, minor, patch, prerelease }
+}
+
+/// Compares two parsed SemVer values according to SemVer 2.0.0 precedence.
+pub fn compare_semver(a: SemVer, b: SemVer) -> Ordering {
+    let cm = compare_u64(a.major, b.major)
+    if cm is .Less | .Greater { return cm }
+    let cn = compare_u64(a.minor, b.minor)
+    if cn is .Less | .Greater { return cn }
+    let cp = compare_u64(a.patch, b.patch)
+    if cp is .Less | .Greater { return cp }
+
+    let a_empty = a.prerelease.is_empty()
+    let b_empty = b.prerelease.is_empty()
+    if a_empty && b_empty { return Ordering.Equal }
+    if a_empty { return Ordering.Greater }
+    if b_empty { return Ordering.Less }
+
+    let min_len = std.num.min(a.prerelease.len(), b.prerelease.len())
+    for i in 0..min_len {
+        let ci = compare_prerelease_ident(a.prerelease[i], b.prerelease[i])
+        if ci is .Less | .Greater { return ci }
+    }
+    compare_u64(a.prerelease.len(), b.prerelease.len())
+}
+
+/// Parses and compares two SemVer strings.
+pub fn order_semver(a: str, b: str) -> Ordering fails { BadSemVer } {
+    let va = parse_semver(a)?
+    let vb = parse_semver(b)?
+    compare_semver(va, vb)
+}
+
+@derive(Copy, std.Eq, std.Show)
+priv enum SemverEventKind {
+    Fixed,
+    Introduced,
+    LastAffected,
+}
+
+priv fn event_kind_rank(kind: SemverEventKind) -> u64 {
+    match kind {
+        SemverEventKind.Fixed => 0u64,
+        SemverEventKind.Introduced => 1u64,
+        SemverEventKind.LastAffected => 2u64,
+    }
+}
+
+priv struct SemverEvent {
+    kind: SemverEventKind,
+    version: str,
+}
+
+priv fn compare_osv_version(a: str, b: str) -> Ordering fails { BadSemVer } {
+    if a == "0" && b == "0" { return Ordering.Equal }
+    if a == "0" { return Ordering.Less }
+    if b == "0" { return Ordering.Greater }
+    order_semver(a, b)?
+}
+
+/// Evaluates an OSV `SEMVER` range against a candidate version.
+pub fn is_version_in_semver_range(version: str, range: OsvRange) -> bool {
+    if range.kind != "SEMVER" || range.events.is_empty() {
+        return false
+    }
+
+    try {
+        let candidate = parse_semver(version)?
+        let events: Vec<SemverEvent> = []
+        for ev in range.events {
+            if ev.introduced is .Some(v) {
+                events.push(SemverEvent { kind: SemverEventKind.Introduced, version: v.clone() })
+            }
+            if ev.fixed is .Some(v) {
+                events.push(SemverEvent { kind: SemverEventKind.Fixed, version: v.clone() })
+            }
+            if ev.last_affected is .Some(v) {
+                events.push(SemverEvent { kind: SemverEventKind.LastAffected, version: v.clone() })
+            }
+        }
+
+        events.sort_by { (a: SemverEvent, b: SemverEvent) -> Ordering =>
+            let vc = compare_osv_version(a.version, b.version)?
+            if vc is .Equal {
+                compare_u64(event_kind_rank(a.kind), event_kind_rank(b.kind))
+            } else {
+                vc
+            }
+        }?
+
+        let affected = false
+        for ev in events {
+            let cmp = if ev.version == "0" {
+                Ordering.Less
+            } else {
+                compare_semver(parse_semver(ev.version)?, candidate)
+            }
+            match ev.kind {
+                SemverEventKind.Introduced => {
+                    if cmp is .Less | .Equal { affected = true }
+                },
+                SemverEventKind.Fixed => {
+                    if cmp is .Less | .Equal { affected = false }
+                },
+                SemverEventKind.LastAffected => {
+                    if cmp is .Less { affected = false }
+                },
+            }
+        }
+        affected
+    } catch {
+        BadSemVer { .. } => false,
+    }
+}
+
+/// Checks if a package matches an OSV `affected` block (npm ecosystem only).
+pub fn is_package_affected(pkg: PackageSpec, affected: OsvAffected) -> bool {
+    if affected.package.ecosystem != "npm" || affected.package.name != pkg.name {
+        return false
+    }
+
+    if affected.versions.contains(pkg.version) {
+        return true
+    }
+
+    for range in affected.ranges {
+        if is_version_in_semver_range(pkg.version, range) {
+            return true
+        }
+    }
+
+    false
+}

@@ -1,0 +1,296 @@
+namespace bun_scan
+
+/// CVSS score threshold at or above which advisories are marked fatal.
+pub const CVSS_FATAL_THRESHOLD: f64 = 7.0
+
+/// Error raised when a CVSS string or vector is invalid or unsupported.
+@derive(std.Eq, std.Show)
+pub struct BadCvss {
+    pub raw: str,
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+/// Validates and parses a plain numeric CVSS score (e.g. "7.5", "10", "0.0") in [0.0, 10.0].
+priv fn parse_plain_numeric_score(s: str) -> Option<f64> {
+    if s.is_empty() { return Option.None }
+    let dots: u64 = 0u64
+    let digits_before: u64 = 0u64
+    let digits_after: u64 = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_digit(b) {
+            if dots == 0u64 { digits_before = digits_before + 1u64 }
+            else { digits_after = digits_after + 1u64 }
+        } else if b == 46u8 && dots == 0u64 {
+            dots = 1u64
+        } else {
+            return Option.None
+        }
+    }
+    if digits_before == 0u64 { return Option.None }
+    if dots == 1u64 && digits_after == 0u64 { return Option.None }
+
+    let val: f64 = std.num.parse_f64(s) ?? -1.0
+    if !val.is_finite() || val < 0.0 || val > 10.0 {
+        return Option.None
+    }
+    Option.Some(val)
+}
+
+/// CVSS v3.1 Roundup function (spec Appendix A) using integer scaling to avoid float drift.
+priv fn cvss3_roundup(input: f64) -> f64 {
+    let scaled = std.f64.floor(input * 100_000.0 + 0.5)
+    let int_input = scaled.to_i64()
+    if (int_input % 10_000i64) == 0i64 {
+        int_input.to_f64() / 100_000.0
+    } else {
+        (std.f64.floor(int_input.to_f64() / 10_000.0) + 1.0) / 10.0
+    }
+}
+
+/// Standard 1-decimal-place rounding for CVSS v2.0.
+priv fn round_1dp(x: f64) -> f64 {
+    std.f64.floor(x * 10.0 + 0.5) / 10.0
+}
+
+priv fn parse_kv_metrics(parts: Vec<str>, start_idx: u64, raw: str) -> Map<str, str> fails { BadCvss } {
+    let metrics = Map.new<str, str>()
+    for i in start_idx..parts.len() {
+        let part = parts[i]
+        let colon = try { part.find(":")? } catch { NotFound { .. } => fail BadCvss { raw: raw.clone() } }
+        let key = part[0u64..colon].clone()
+        let val = part[colon + 1u64..part.len()].clone()
+        if key.is_empty() || val.is_empty() || metrics.contains(key) {
+            fail BadCvss { raw: raw.clone() }
+        }
+        metrics.insert(move key, move val)
+    }
+    metrics
+}
+
+priv fn require_metric(metrics: Map<str, str>, key: str, raw: str) -> str fails { BadCvss } {
+    match metrics.get_view(key) {
+        .Some(v) => v.to_owned(),
+        .None => fail BadCvss { raw: raw.clone() },
+    }
+}
+
+/// Calculates CVSS v2.0 Base Score (supports optional temporal/environmental suffixes ignored after validation).
+pub fn score_cvss_v2(vector: str) -> f64 fails { BadCvss } {
+    let trimmed = vector.trim()
+    let clean = if trimmed.starts_with("(") && trimmed.ends_with(")") && trimmed.len() >= 2u64 {
+        trimmed[1u64..trimmed.len() - 1u64].clone()
+    } else {
+        trimmed
+    }
+    let parts = clean.split("/")
+    let m = parse_kv_metrics(parts, 0u64, vector)?
+
+    let av_s = require_metric(m, "AV", vector)?
+    let ac_s = require_metric(m, "AC", vector)?
+    let au_s = require_metric(m, "Au", vector)?
+    let c_s = require_metric(m, "C", vector)?
+    let i_s = require_metric(m, "I", vector)?
+    let a_s = require_metric(m, "A", vector)?
+
+    let av: f64 = match av_s {
+        "L" => 0.395,
+        "A" => 0.646,
+        "N" => 1.0,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let ac: f64 = match ac_s {
+        "H" => 0.35,
+        "M" => 0.61,
+        "L" => 0.71,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let au: f64 = match au_s {
+        "M" => 0.45,
+        "S" => 0.56,
+        "N" => 0.704,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let c: f64 = match c_s {
+        "N" => 0.0,
+        "P" => 0.275,
+        "C" => 0.660,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let i_val: f64 = match i_s {
+        "N" => 0.0,
+        "P" => 0.275,
+        "C" => 0.660,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let a: f64 = match a_s {
+        "N" => 0.0,
+        "P" => 0.275,
+        "C" => 0.660,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+
+    let impact = 10.41 * (1.0 - (1.0 - c) * (1.0 - i_val) * (1.0 - a))
+    let exploitability = 20.0 * av * ac * au
+    let f_impact = if impact == 0.0 { 0.0 } else { 1.176 }
+    let raw_score = ((0.6 * impact) + (0.4 * exploitability) - 1.5) * f_impact
+    std.f64.clamp(round_1dp(raw_score), 0.0, 10.0)
+}
+
+/// Calculates CVSS v3.0 or v3.1 Base Score.
+pub fn score_cvss_v3(vector: str) -> f64 fails { BadCvss } {
+    let trimmed = vector.trim()
+    let is_v30 = trimmed.starts_with("CVSS:3.0/")
+    let is_v31 = trimmed.starts_with("CVSS:3.1/")
+    if !is_v30 && !is_v31 {
+        fail BadCvss { raw: vector.clone() }
+    }
+
+    let parts = trimmed.split("/")
+    let m = parse_kv_metrics(parts, 1u64, vector)?
+
+    let av_s = require_metric(m, "AV", vector)?
+    let ac_s = require_metric(m, "AC", vector)?
+    let pr_s = require_metric(m, "PR", vector)?
+    let ui_s = require_metric(m, "UI", vector)?
+    let s_s = require_metric(m, "S", vector)?
+    let c_s = require_metric(m, "C", vector)?
+    let i_s = require_metric(m, "I", vector)?
+    let a_s = require_metric(m, "A", vector)?
+
+    let scope_changed = match s_s {
+        "U" => false,
+        "C" => true,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+
+    let av: f64 = match av_s {
+        "N" => 0.85,
+        "A" => 0.62,
+        "L" => 0.55,
+        "P" => 0.2,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let ac: f64 = match ac_s {
+        "L" => 0.77,
+        "H" => 0.44,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let pr: f64 = match pr_s {
+        "N" => 0.85,
+        "L" => if scope_changed { 0.68 } else { 0.62 },
+        "H" => if scope_changed { 0.50 } else { 0.27 },
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let ui: f64 = match ui_s {
+        "N" => 0.85,
+        "R" => 0.62,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let c: f64 = match c_s {
+        "N" => 0.0,
+        "L" => 0.22,
+        "H" => 0.56,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let i_val: f64 = match i_s {
+        "N" => 0.0,
+        "L" => 0.22,
+        "H" => 0.56,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+    let a: f64 = match a_s {
+        "N" => 0.0,
+        "L" => 0.22,
+        "H" => 0.56,
+        _ => fail BadCvss { raw: vector.clone() },
+    }
+
+    let iss = 1.0 - (1.0 - c) * (1.0 - i_val) * (1.0 - a)
+    let impact = if scope_changed {
+        7.52 * (iss - 0.029) - 3.25 * std.f64.pow(iss - 0.02, 15.0)
+    } else {
+        6.42 * iss
+    }
+    if impact <= 0.0 {
+        return 0.0
+    }
+
+    let exploitability = 8.22 * av * ac * pr * ui
+    let combined = if scope_changed {
+        std.f64.min(1.08 * (impact + exploitability), 10.0)
+    } else {
+        std.f64.min(impact + exploitability, 10.0)
+    }
+    cvss3_roundup(combined)
+}
+
+/// Parses either a numeric CVSS score or a CVSS v2/v3 vector string.
+pub fn parse_cvss_score(score_str: str, kind: str) -> Option<f64> {
+    let trimmed = score_str.trim()
+    if parse_plain_numeric_score(trimmed) is .Some(n) {
+        return Option.Some(n)
+    }
+
+    try {
+        let computed: f64 = if kind == "CVSS_V2" {
+            score_cvss_v2(trimmed)?
+        } else if kind == "CVSS_V3" {
+            score_cvss_v3(trimmed)?
+        } else if kind == "CVSS_V4" {
+            score_cvss_v4_base(trimmed)?
+        } else {
+            return Option.None
+        }
+        if computed.is_finite() && computed >= 0.0 && computed <= 10.0 {
+            Option.Some(computed)
+        } else {
+            Option.None
+        }
+    } catch {
+        BadCvss { .. } => Option.None,
+    }
+}
+
+priv fn is_fatal_db_severity(sev: str) -> bool {
+    sev == "CRITICAL" || sev == "HIGH"
+}
+
+/// Maps an OSV vulnerability to `AdvisoryLevel.Fatal` or `AdvisoryLevel.Warn`.
+/// Checks `database_specific.severity` first, then falls back to the highest CVSS score.
+pub fn map_severity_to_level(vuln: OsvVulnerability) -> AdvisoryLevel {
+    if vuln.database_specific is .Some(db) {
+        if db.severity is .Some(sev) {
+            if is_fatal_db_severity(sev) {
+                return AdvisoryLevel.Fatal
+            }
+        }
+    }
+
+    let highest: Option<f64> = Option.None
+    for entry in vuln.severity {
+        if entry.kind != "CVSS_V2" && entry.kind != "CVSS_V3" && entry.kind != "CVSS_V4" {
+            continue
+        }
+        if parse_cvss_score(entry.score, entry.kind) is .Some(score) {
+            let replace = match highest {
+                .None => true,
+                .Some(prev) => score > prev,
+            }
+            if replace {
+                highest = Option.Some(score)
+            }
+        }
+    }
+
+    if highest is .Some(score) {
+        if score >= CVSS_FATAL_THRESHOLD {
+            return AdvisoryLevel.Fatal
+        }
+    }
+
+    AdvisoryLevel.Warn
+}

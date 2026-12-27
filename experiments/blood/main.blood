@@ -1,0 +1,383 @@
+namespace bun_scan
+
+/// Parsed subset of `package.json` dependency maps.
+@derive(std.Eq, std.Show, std.Json)
+pub struct PackageJson {
+    pub dependencies: Map<str, str> = Map.new<str, str>(),
+    @std.Json(rename: "devDependencies")
+    pub dev_dependencies: Map<str, str> = Map.new<str, str>(),
+    @std.Json(rename: "peerDependencies")
+    pub peer_dependencies: Map<str, str> = Map.new<str, str>(),
+}
+
+/// Parses `name@version` (including scoped packages like `@scope/pkg@1.2.3`).
+pub fn parse_package_spec(spec: str) -> PackageSpec fails { ScanError } {
+    let last_at: Option<u64> = Option.None
+    for i in 0..spec.len() {
+        if spec.byte(i) == 64u8 { // '@'
+            last_at = Option.Some(i)
+        }
+    }
+    match last_at {
+        .Some(at) if at > 0u64 && at + 1u64 < spec.len() => {
+            PackageSpec {
+                name: spec[0u64..at].clone(),
+                version: spec[at + 1u64..spec.len()].clone(),
+            }
+        },
+        _ => fail ScanError.InvalidPackageSpec { raw: spec.clone() },
+    }
+}
+
+priv fn clean_version_range(range: str) -> str {
+    let trimmed = range.trim()
+    if trimmed.starts_with("^") || trimmed.starts_with("~") {
+        trimmed[1u64..trimmed.len()].clone()
+    } else {
+        trimmed
+    }
+}
+
+/// Reads a `package.json` file through Blood's `std.sys.Fs` effect and extracts package specs.
+pub fn load_packages_from_manifest(path: str) -> Vec<PackageSpec> needs { std.sys.Fs } fails { ScanError } {
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        _ => fail ScanError.InvalidConfig { detail: "failed to read $path" },
+    }
+
+    let manifest = try {
+        std.json.decode<PackageJson>(raw)?
+    } catch {
+        _ => fail ScanError.Decode { path: path.clone(), detail: "invalid package.json" },
+    }
+
+    let merged = Map.new<str, str>()
+    manifest.dependencies.for_each { name, ver =>
+        merged.insert(name.clone(), clean_version_range(ver))
+    }
+    manifest.dev_dependencies.for_each { name, ver =>
+        merged.insert(name.clone(), clean_version_range(ver))
+    }
+    manifest.peer_dependencies.for_each { name, ver =>
+        merged.insert(name.clone(), clean_version_range(ver))
+    }
+
+    let out: Vec<PackageSpec> = []
+    merged.for_each { name, version =>
+        if !version.is_empty() && !version.starts_with("workspace:") {
+            out.push(PackageSpec { name: name.clone(), version: version.clone() })
+        }
+    }
+    out
+}
+
+priv fn write_stdout(text: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bun-scan: failed writing to stdout"),
+    }
+}
+
+priv fn filter_warnings_for_bun(advisories: Vec<SecurityAdvisory>) -> Vec<SecurityAdvisory> needs { std.sys.Stdio } {
+    let fatals: Vec<SecurityAdvisory> = []
+    for adv in advisories {
+        if adv.level is .Fatal {
+            fatals.push(adv.clone())
+        } else {
+            let suffix = match adv.url {
+                .Some(u) => ": $u",
+                .None => "",
+            }
+            std.sys.Stdio.eprintln("[ADVISORY] ${adv.package}: ${adv.message}${suffix}")
+        }
+    }
+    fatals
+}
+
+priv fn format_report_text(scanned: u64, report: ScanReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("bun-scan (blood) results\n")
+    out.push_str("Packages scanned: ")
+    out.push_u64(scanned)
+    out.push_str(" (complete: ")
+    out.push_u64(report.complete_packages)
+    out.push_str(", incomplete: ")
+    out.push_u64(report.incomplete_packages)
+    out.push_str(")\nAdvisories found: ")
+    out.push_u64(report.advisories.len())
+    out.push_str("\n")
+
+    if !report.ignored.is_empty() {
+        out.push_str("Ignored findings: ")
+        out.push_u64(report.ignored.len())
+        out.push_str("\n")
+        for ig in report.ignored {
+            out.push_str("  - ")
+            out.push_str(ig.package)
+            out.push_str(" (")
+            out.push_str(ig.id)
+            out.push_str("): ")
+            out.push_str(ig.reason)
+            out.push_str("\n")
+        }
+    }
+
+    if !report.warnings.is_empty() {
+        out.push_str("\nWarnings:\n")
+        for w in report.warnings {
+            out.push_str("  - ")
+            out.push_str(w)
+            out.push_str("\n")
+        }
+    }
+
+    if report.advisories.is_empty() {
+        out.push_str("\nNo security advisories found.\n")
+    } else {
+        for adv in report.advisories {
+            let tag = match adv.level {
+                .Fatal => "FATAL",
+                .Warn => "WARN",
+            }
+            out.push_str("\n[")
+            out.push_str(tag)
+            out.push_str("] ")
+            out.push_str(adv.package)
+            out.push_str(" (")
+            out.push_str(adv.id)
+            out.push_str(")\n")
+            if adv.description is .Some(desc) {
+                out.push_str("  Description: ")
+                out.push_str(desc)
+                out.push_str("\n")
+            }
+            if adv.url is .Some(u) {
+                out.push_str("  URL: ")
+                out.push_str(u)
+                out.push_str("\n")
+            }
+        }
+    }
+
+    out.to_str() ?? ""
+}
+
+priv fn usage_text() -> str {
+    "bun-scan (Blood prototype)\n\nUsage:\n  bun_scan test <pkg@version> [pkg@version...]\n  bun_scan scan <package.json>\n  bun_scan match <vulns.json> <pkg@version> [pkg@version...]\n  bun_scan stdin\n  bun_scan --help\n\nOptions:\n  --json             Output JSON array of advisories\n  --strict           Fail on scanner/network errors\n  --no-batch         Use /v1/query instead of /v1/querybatch\n  --api-url <url>    Override OSV API base URL\n  --config-dir <dir> Directory to search for .bun-scan.json\n"
+}
+
+/// Core CLI runner taking explicit args and using Blood effects (`Env`, `Fs`, `Stdio`, `Clock`, `http.Client`).
+pub fn run_cli(
+    args: Vec<str>,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    if args.is_empty() {
+        write_stdout(usage_text())
+        return 0u8
+    }
+
+    let json_output = false
+    let cli_strict = false
+    let cli_no_batch = false
+    let cli_api_url: Option<str> = Option.None
+    let config_dir = "."
+    let positionals: Vec<str> = []
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" {
+            write_stdout(usage_text())
+            return 0u8
+        } else if arg == "--json" {
+            json_output = true
+        } else if arg == "--strict" {
+            cli_strict = true
+        } else if arg == "--no-batch" {
+            cli_no_batch = true
+        } else if arg == "--api-url" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("error: --api-url requires a value")
+                return 2u8
+            }
+            i = i + 1u64
+            cli_api_url = Option.Some(args[i].clone())
+        } else if arg == "--config-dir" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("error: --config-dir requires a value")
+                return 2u8
+            }
+            i = i + 1u64
+            config_dir = args[i].clone()
+        } else {
+            positionals.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+
+    if positionals.is_empty() {
+        write_stdout(usage_text())
+        return 0u8
+    }
+
+    let loaded = match try load_config(config_dir) {
+        .Ok(r) => r,
+        .Err(err) => {
+            std.sys.Stdio.eprintln("bun-scan config error: $err")
+            return 1u8
+        },
+    }
+    let app_cfg = loaded.config
+    if cli_strict {
+        app_cfg.fail_on_scanner_error = true
+        app_cfg.osv.fail_on_scanner_error = true
+    }
+    if cli_no_batch {
+        app_cfg.osv.disable_batch = true
+    }
+    if cli_api_url is .Some(u) {
+        app_cfg.osv.api_base_url = u
+    }
+
+    let cmd = positionals[0u64]
+    if cmd == "match" {
+        if positionals.len() < 3u64 {
+            std.sys.Stdio.eprintln("bun-scan error: usage: match <vulns.json> <pkg@version> [...]")
+            return 1u8
+        }
+        let local_res: Result<ScanReport, ScanError> = try {
+            let raw = try {
+                std.sys.Fs.read_text(positionals[1u64])?
+            } catch {
+                _ => fail ScanError.InvalidConfig { detail: "failed to read ${positionals[1u64]}" },
+            }
+            let vulns = try {
+                std.json.decode<Vec<OsvVulnerability>>(raw)?
+            } catch {
+                _ => fail ScanError.Decode { path: positionals[1u64].clone(), detail: "expected JSON array of OsvVulnerability" },
+            }
+            let pkgs: Vec<PackageSpec> = []
+            for j in 2..positionals.len() {
+                pkgs.push(parse_package_spec(positionals[j])?)
+            }
+            let advisories = process_vulnerabilities(vulns, pkgs, app_cfg.ignore)
+            ScanReport {
+                advisories,
+                ignored: [],
+                warnings: loaded.warnings,
+                complete_packages: positionals.len() - 2u64,
+                incomplete_packages: 0u64,
+            }
+        }
+        return match local_res {
+            .Err(err) => {
+                std.sys.Stdio.eprintln("bun-scan error: $err")
+                1u8
+            },
+            .Ok(report) => {
+                if json_output {
+                    let out_advs = if app_cfg.bun_report_warnings {
+                        report.advisories
+                    } else {
+                        filter_warnings_for_bun(report.advisories)
+                    }
+                    let encoded = std.json.encode(out_advs)
+                    write_stdout("${encoded}\n")
+                } else {
+                    write_stdout(format_report_text(positionals.len() - 2u64, report))
+                }
+                0u8
+            },
+        }
+    }
+
+    let packages_res: Result<Vec<PackageSpec>, ScanError> = try {
+        if cmd == "test" {
+            if positionals.len() < 2u64 {
+                fail ScanError.InvalidConfig { detail: "no packages specified for test" }
+            }
+            let out: Vec<PackageSpec> = []
+            for j in 1..positionals.len() {
+                out.push(parse_package_spec(positionals[j])?)
+            }
+            out
+        } else if cmd == "scan" {
+            if positionals.len() < 2u64 {
+                fail ScanError.InvalidConfig { detail: "no package.json path specified" }
+            }
+            load_packages_from_manifest(positionals[1u64])?
+        } else if cmd == "stdin" {
+            json_output = true
+            let raw_bytes = try {
+                std.sys.Stdio.read_all_bytes(32u64 * 1024u64 * 1024u64)?
+            } catch {
+                _ => fail ScanError.InvalidConfig { detail: "failed to read stdin" },
+            }
+            let raw_text = try {
+                raw_bytes.to_str()?
+            } catch {
+                _ => fail ScanError.Decode { path: "stdin", detail: "stdin is not valid UTF-8" },
+            }
+            try {
+                std.json.decode<Vec<PackageSpec>>(raw_text)?
+            } catch {
+                _ => fail ScanError.Decode { path: "stdin", detail: "expected JSON array of PackageSpec" },
+            }
+        } else {
+            fail ScanError.InvalidConfig { detail: "unknown command: $cmd" }
+        }
+    }
+
+    let packages = match packages_res {
+        .Ok(p) => p,
+        .Err(err) => {
+            std.sys.Stdio.eprintln("bun-scan error: $err")
+            return 1u8
+        },
+    }
+
+    let scanned_count = packages.len()
+    let scan_res = try scan_packages_osv(packages, app_cfg.osv, app_cfg.ignore)
+    match scan_res {
+        .Err(err) => {
+            std.sys.Stdio.eprintln("bun-scan scan failed: $err")
+            1u8
+        },
+        .Ok(report) => {
+            for w in loaded.warnings {
+                report.warnings.push(w.clone())
+            }
+            if json_output {
+                for ig in report.ignored {
+                    std.sys.Stdio.eprintln("[IGNORED] ${ig.package} (${ig.id}): ${ig.reason}")
+                }
+                let out_advs = if app_cfg.bun_report_warnings {
+                    report.advisories
+                } else {
+                    filter_warnings_for_bun(report.advisories)
+                }
+                let encoded = std.json.encode(out_advs)
+                write_stdout("${encoded}\n")
+            } else {
+                write_stdout(format_report_text(scanned_count, report))
+            }
+            0u8
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        http.Client.Host,
+        http.Client.DefaultHeader("User-Agent", "bun-scan-blood/0.1.0"),
+        http.Client.Decompress(32u64 * 1024u64 * 1024u64),
+    } {
+        let all_args = std.os.args()
+        let cli_args: Vec<str> = []
+        for a in all_args {
+            cli_args.push(a.clone())
+        }
+        run_cli(cli_args)
+    }
+}

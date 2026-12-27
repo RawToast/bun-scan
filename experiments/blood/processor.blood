@@ -1,0 +1,411 @@
+namespace bun_scan
+
+/// Maximum description length before truncation (matches bun-scan TS constant).
+pub const MAX_DESCRIPTION_LENGTH: u64 = 200u64
+
+priv fn extract_http_host(url: str) -> Option<str> {
+    let rest: str = if url.starts_with("https://") {
+        url[8u64..url.len()].clone()
+    } else if url.starts_with("http://") {
+        url[7u64..url.len()].clone()
+    } else {
+        return Option.None
+    }
+
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 58u8 || b == 63u8 || b == 35u8 { // '/', ':', '?', '#'
+            end = i
+            break
+        }
+    }
+    if end == 0u64 { return Option.None }
+    Option.Some(rest[0u64..end].clone())
+}
+
+priv fn is_cve_host(url: str) -> bool {
+    match extract_http_host(url) {
+        .Some(host) => host == "cve.mitre.org" || host == "nvd.nist.gov",
+        .None => false,
+    }
+}
+
+/// Picks the best reference URL: official advisory -> CVE host -> first reference.
+pub fn best_vulnerability_url(vuln: OsvVulnerability) -> Option<str> {
+    if vuln.references.is_empty() {
+        return Option.None
+    }
+
+    for r in vuln.references {
+        let is_advisory = match r.kind {
+            .Some(k) => k == "ADVISORY",
+            .None => false,
+        }
+        if is_advisory || r.url.contains("github.com/advisories") {
+            return Option.Some(r.url.clone())
+        }
+    }
+
+    for r in vuln.references {
+        if is_cve_host(r.url) {
+            return Option.Some(r.url.clone())
+        }
+    }
+
+    let first = vuln.references[0u64].url
+    if first.is_empty() { Option.None } else { Option.Some(first.clone()) }
+}
+
+/// Picks a concise description: trimmed summary, else first sentence / truncated details.
+pub fn best_vulnerability_description(vuln: OsvVulnerability) -> Option<str> {
+    if vuln.summary is .Some(s) {
+        let trimmed = s.trim()
+        if !trimmed.is_empty() {
+            return Option.Some(trimmed)
+        }
+    }
+
+    if vuln.details is .Some(d) {
+        let trimmed = d.trim()
+        if trimmed.is_empty() {
+            return Option.None
+        }
+        if trimmed.len() <= MAX_DESCRIPTION_LENGTH {
+            return Option.Some(trimmed)
+        }
+        let limit = std.num.min(trimmed.len(), MAX_DESCRIPTION_LENGTH)
+        for i in 0..limit {
+            let b = trimmed.byte(i)
+            if b == 46u8 || b == 33u8 || b == 63u8 { // '.', '!', '?'
+                return Option.Some(trimmed[0u64..i + 1u64].clone())
+            }
+        }
+        let cut = trimmed.floor_char_boundary(MAX_DESCRIPTION_LENGTH - 3u64)
+        let prefix = trimmed[0u64..cut].clone()
+        return Option.Some("${prefix}...")
+    }
+
+    Option.None
+}
+
+priv fn advisory_message(vuln: OsvVulnerability) -> str {
+    if vuln.summary is .Some(s) {
+        if !s.is_empty() { return s.clone() }
+    }
+    if vuln.details is .Some(d) {
+        if !d.is_empty() { return d.clone() }
+    }
+    vuln.id.clone()
+}
+
+/// Converts a single OSV match into a normalized `SecurityAdvisory`.
+pub fn create_advisory(vuln: OsvVulnerability, pkg: PackageSpec) -> SecurityAdvisory {
+    SecurityAdvisory {
+        id: vuln.id.clone(),
+        package: pkg.name.clone(),
+        level: map_severity_to_level(vuln),
+        message: advisory_message(vuln),
+        url: best_vulnerability_url(vuln),
+        description: best_vulnerability_description(vuln),
+        aliases: vuln.aliases.clone(),
+    }
+}
+
+priv fn severity_rank(level: AdvisoryLevel) -> u64 {
+    match level {
+        .Fatal => 2u64,
+        .Warn => 1u64,
+    }
+}
+
+priv fn compare_str_lex(a: str, b: str) -> Ordering {
+    let min_len = std.num.min(a.len(), b.len())
+    for i in 0..min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb { return Ordering.Less }
+        if ba > bb { return Ordering.Greater }
+    }
+    if a.len() < b.len() { return Ordering.Less }
+    if a.len() > b.len() { return Ordering.Greater }
+    Ordering.Equal
+}
+
+/// Chooses the deterministic winner between two overlapping advisories:
+/// highest severity (`Fatal > Warn`) wins, then lexicographically smaller ID, then richer metadata.
+priv fn merge_advisories(a: SecurityAdvisory, b: SecurityAdvisory) -> SecurityAdvisory {
+    let ra = severity_rank(a.level)
+    let rb = severity_rank(b.level)
+    let pick_b = if rb != ra {
+        rb > ra
+    } else {
+        let cmp_id = compare_str_lex(b.id, a.id)
+        if cmp_id is .Less {
+            true
+        } else if cmp_id is .Greater {
+            false
+        } else {
+            a.url.is_none() && b.url.is_some()
+        }
+    }
+
+    let winner = if pick_b { b.clone() } else { a.clone() }
+    let loser = if pick_b { a.clone() } else { b.clone() }
+
+    // Merge all unique aliases from both advisories (plus loser.id if distinct from winner.id).
+    let alias_set = Set.new<str>()
+    let merged_aliases: Vec<str> = []
+    for al in winner.aliases {
+        if al != winner.id && alias_set.insert(al.clone()) {
+            merged_aliases.push(al.clone())
+        }
+    }
+    if loser.id != winner.id && alias_set.insert(loser.id.clone()) {
+        merged_aliases.push(loser.id.clone())
+    }
+    for al in loser.aliases {
+        if al != winner.id && alias_set.insert(al.clone()) {
+            merged_aliases.push(al.clone())
+        }
+    }
+    merged_aliases.sort_by { (x: str, y: str) -> Ordering => compare_str_lex(x, y) }
+
+    winner.aliases = move merged_aliases
+    if winner.url.is_none() && loser.url.is_some() {
+        winner.url = loser.url
+    }
+    if winner.description.is_none() && loser.description.is_some() {
+        winner.description = loser.description
+    }
+    winner
+}
+
+priv fn advisory_keys(adv: SecurityAdvisory) -> Vec<str> {
+    let keys: Vec<str> = []
+    keys.push("${adv.package.len()}:${adv.package}:${adv.id}")
+    for al in adv.aliases {
+        keys.push("${adv.package.len()}:${adv.package}:${al}")
+    }
+    keys
+}
+
+priv struct AdvisoryGroup {
+    alive: bool,
+    winner: SecurityAdvisory,
+    keys: Vec<str>,
+}
+
+/// Order-independent deduplication by `(package, id/alias)` keeping highest severity (`Fatal > Warn`)
+/// and merging aliases deterministically.
+pub fn deduplicate_advisories(advisories: Vec<SecurityAdvisory>) -> Vec<SecurityAdvisory> {
+    let groups: Vec<AdvisoryGroup> = []
+    let key_to_group = Map.new<str, u64>()
+
+    for adv in advisories {
+        let keys = advisory_keys(adv)
+        let matched_indices: Vec<u64> = []
+        for k in keys {
+            if key_to_group.get_view(k) is .Some(gid) {
+                let id_val = gid.to_owned()
+                if !matched_indices.contains(id_val) {
+                    matched_indices.push(id_val)
+                }
+            }
+        }
+
+        if matched_indices.is_empty() {
+            let new_gid = groups.len()
+            for k in keys {
+                key_to_group.insert(k.clone(), new_gid)
+            }
+            groups.push(AdvisoryGroup {
+                alive: true,
+                winner: adv.clone(),
+                keys: move keys,
+            })
+        } else {
+            let primary = matched_indices[0u64]
+            groups[primary].winner = merge_advisories(groups[primary].winner, adv)
+            for k in keys {
+                if !groups[primary].keys.contains(k) {
+                    groups[primary].keys.push(k.clone())
+                }
+                key_to_group.insert(k.clone(), primary)
+            }
+
+            // Merge any secondary overlapping groups into primary.
+            for m_idx in 1..matched_indices.len() {
+                let other = matched_indices[m_idx]
+                if !groups[other].alive { continue }
+                groups[other].alive = false
+                groups[primary].winner = merge_advisories(groups[primary].winner, groups[other].winner)
+                let other_keys = groups[other].keys.clone()
+                for ok in other_keys {
+                    if !groups[primary].keys.contains(ok) {
+                        groups[primary].keys.push(ok.clone())
+                    }
+                    key_to_group.insert(ok.clone(), primary)
+                }
+            }
+        }
+    }
+
+    let out: Vec<SecurityAdvisory> = []
+    for g in groups {
+        if g.alive {
+            out.push(g.winner.clone())
+        }
+    }
+    out.sort_by { (a: SecurityAdvisory, b: SecurityAdvisory) -> Ordering =>
+        let pc = compare_str_lex(a.package, b.package)
+        if pc is .Equal { compare_str_lex(a.id, b.id) } else { pc }
+    }
+    out
+}
+
+/// Output of applying ignore policy and deduplication to raw matches.
+@derive(std.Eq, std.Show)
+pub struct ProcessOutcome {
+    pub advisories: Vec<SecurityAdvisory> = [],
+    pub ignored: Vec<IgnoredFinding> = [],
+    pub warnings: Vec<str> = [],
+}
+
+/// Applies ignore policy FIRST to every match (using `std.sys.Clock`), then deduplicates eligible
+/// advisories in an order-independent manner keeping highest severity.
+pub fn process_matches_with_report(
+    matches: Vec<OsvMatch>,
+    ignore: IgnoreConfig = IgnoreConfig {},
+) -> ProcessOutcome needs { std.sys.Clock } {
+    let eligible: Vec<SecurityAdvisory> = []
+    let ignored: Vec<IgnoredFinding> = []
+    let warnings: Vec<str> = []
+    let seen_ignored = Set.new<str>()
+    let warned_keys = Set.new<str>()
+
+    for m in matches {
+        match check_ignore(m.vulnerability.id, m.vulnerability.aliases, m.package.name, ignore) {
+            .Ignored { reason, missing_reason } => {
+                let ig_key = "${m.package.name}:${m.vulnerability.id}"
+                if seen_ignored.insert(move ig_key) {
+                    ignored.push(IgnoredFinding {
+                        id: m.vulnerability.id.clone(),
+                        package: m.package.name.clone(),
+                        reason: reason.clone(),
+                    })
+                }
+                if missing_reason {
+                    let w_key = "missing_reason:${m.package.name}"
+                    if warned_keys.insert(move w_key) {
+                        warnings.push("Ignore rule for ${m.package.name} has no reason documented")
+                    }
+                }
+            },
+            .InvalidExpiry { raw } => {
+                let w_key = "bad_expiry:${m.package.name}:${raw}"
+                if warned_keys.insert(move w_key) {
+                    warnings.push("Invalid ignore expiry date \"${raw}\" for ${m.package.name}")
+                }
+                eligible.push(create_advisory(m.vulnerability, m.package))
+            },
+            .Keep => {
+                eligible.push(create_advisory(m.vulnerability, m.package))
+            },
+        }
+    }
+
+    ProcessOutcome {
+        advisories: deduplicate_advisories(eligible),
+        ignored,
+        warnings,
+    }
+}
+
+/// Convenience helper returning only normalized advisories.
+pub fn process_matches(
+    matches: Vec<OsvMatch>,
+    ignore: IgnoreConfig = IgnoreConfig {},
+) -> Vec<SecurityAdvisory> needs { std.sys.Clock } {
+    process_matches_with_report(matches, ignore).advisories
+}
+
+/// Matches standalone OSV vulnerability records locally against packages using SemVer rules.
+pub fn process_vulnerabilities(
+    vulns: Vec<OsvVulnerability>,
+    packages: Vec<PackageSpec>,
+    ignore: IgnoreConfig = IgnoreConfig {},
+) -> Vec<SecurityAdvisory> needs { std.sys.Clock } {
+    let matches: Vec<OsvMatch> = []
+    for vuln in vulns {
+        for affected in vuln.affected {
+            for pkg in packages {
+                if is_package_affected(pkg, affected) {
+                    matches.push(OsvMatch {
+                        package: pkg.clone(),
+                        vulnerability: vuln.clone(),
+                    })
+                }
+            }
+        }
+    }
+    process_matches(matches, ignore)
+}
+
+/// End-to-end OSV scan applying strict/lenient completeness policy, ignores, and dedup.
+pub fn scan_packages_osv(
+    packages: Vec<PackageSpec>,
+    config: OsvConfig = OsvConfig {},
+    ignore: IgnoreConfig = IgnoreConfig {},
+) -> ScanReport needs { http.Client, std.sys.Clock } fails { ScanError } {
+    let lookups = query_osv_lookups(packages, config)
+    let matches: Vec<OsvMatch> = []
+    let warnings: Vec<str> = []
+    let complete_packages: u64 = 0u64
+    let incomplete_packages: u64 = 0u64
+    let first_failure_detail = ""
+
+    for lookup in lookups {
+        match lookup {
+            .Complete { package, vulnerabilities, .. } => {
+                complete_packages = complete_packages + 1u64
+                for v in vulnerabilities {
+                    matches.push(OsvMatch { package: package.clone(), vulnerability: v.clone() })
+                }
+            },
+            .Incomplete { package, vulnerabilities, failures } => {
+                incomplete_packages = incomplete_packages + 1u64
+                for f in failures {
+                    let msg = "${package.name}@${package.version}: ${f.detail}"
+                    if first_failure_detail.is_empty() {
+                        first_failure_detail = msg.clone()
+                    }
+                    warnings.push(move msg)
+                }
+                for v in vulnerabilities {
+                    matches.push(OsvMatch { package: package.clone(), vulnerability: v.clone() })
+                }
+            },
+        }
+    }
+
+    if config.fail_on_scanner_error && incomplete_packages > 0u64 {
+        fail ScanError.IncompleteScan {
+            incomplete_count: incomplete_packages,
+            detail: first_failure_detail,
+        }
+    }
+
+    let processed = process_matches_with_report(matches, ignore)
+    for w in processed.warnings {
+        warnings.push(w.clone())
+    }
+
+    ScanReport {
+        advisories: processed.advisories,
+        ignored: processed.ignored,
+        warnings,
+        complete_packages,
+        incomplete_packages,
+    }
+}
