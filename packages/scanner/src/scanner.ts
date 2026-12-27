@@ -1,6 +1,7 @@
 import type { SecurityAdvisory } from "@repo/core"
 import { ENV, loadConfig, logger, CONFIG_DEFAULTS, parseEnvBoolean } from "@repo/core"
 
+import { BloodStrictError, scanWithBloodBinary, selectBloodBinary } from "./blood-engine.js"
 import { createSources } from "./sources/factory.js"
 import { createMultiSourceScanner } from "./sources/multi.js"
 
@@ -42,6 +43,12 @@ export const scanner = {
     try {
       logger.debug(`Starting vulnerability scan for ${packages.length} packages`)
 
+      const bloodBinary = selectBloodBinary()
+      if (bloodBinary !== null) {
+        logger.debug(`Delegating scan to native Blood engine (${bloodBinary})`)
+        return await scanWithBloodBinary(bloodBinary, packages)
+      }
+
       const config = await loadConfig()
       failOnScannerError = config.failOnScannerError ?? failOnScannerError
       const bunReportWarnings = config.bunReportWarnings ?? CONFIG_DEFAULTS.bunReportWarnings
@@ -61,7 +68,7 @@ export const scanner = {
 
       // Strict mode: re-throw to block install (fail-closed)
       // In strict mode, the error IS the intended behavior - don't log as "unexpected"
-      if (failOnScannerError) {
+      if (failOnScannerError || error instanceof BloodStrictError) {
         logger.error("Scanner error in strict mode — failing scan", {
           error: message,
         })

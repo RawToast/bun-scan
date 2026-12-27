@@ -1,6 +1,7 @@
 import { logger } from "@repo/core"
 import { object, optional, record, string } from "@repo/validate"
 
+import { runBloodCli, selectBloodBinary } from "./blood-engine.js"
 import { scanner } from "./scanner.js"
 
 /**
@@ -137,6 +138,15 @@ async function scanPackageJson(packageJsonPath: string) {
 
 export async function runCli(): Promise<void> {
   const args = process.argv.slice(2)
+
+  const bloodBinary = selectBloodBinary()
+  if (bloodBinary !== null) {
+    const code = await runBloodCli(bloodBinary, args)
+    if (code !== 0) {
+      process.exit(code)
+    }
+    return
+  }
 
   if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
     printUsage()

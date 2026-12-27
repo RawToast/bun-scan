@@ -2,9 +2,9 @@ name: zizmor
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, blood]
   push:
-    branches: [master]
+    branches: [master, blood]
 
 permissions: {}
 

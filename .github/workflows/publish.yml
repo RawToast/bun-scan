@@ -10,14 +10,82 @@ on:
         required: true
         default: "false"
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
 
 jobs:
+  build-blood:
+    name: Build Blood (${{ matrix.platform_id }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+
+    # Never run release builds from forks.
+    if: github.repository == 'RawToast/bun-scan'
+
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-14
+            platform_id: darwin-arm64
+          - os: ubuntu-latest
+            platform_id: linux-x64
+          - os: ubuntu-24.04-arm
+            platform_id: linux-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure Clang is installed (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+
+      - name: Install Blood toolchain
+        env:
+          BLOOD_VERSION: "0.0.25"
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check, test, and build native Blood binary
+        working-directory: blood
+        env:
+          PLATFORM_ID: ${{ matrix.platform_id }}
+        run: |
+          set -euo pipefail
+          blood --version
+          blood check
+          blood lint
+          blood test
+          blood build --release -o "bun-scan-${PLATFORM_ID}"
+          chmod +x "bun-scan-${PLATFORM_ID}"
+          "./bun-scan-${PLATFORM_ID}" --version
+
+      - name: Upload native binary artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bun-scan-${{ matrix.platform_id }}
+          path: blood/bun-scan-${{ matrix.platform_id }}
+          if-no-files-found: error
+
   publish:
     name: Publish to npm
+    needs: [build-blood]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
 
     # Never publish from forks.
     if: github.repository == 'RawToast/bun-scan'
@@ -70,7 +138,7 @@ jobs:
       - name: Format check
         run: bun format:check
 
-      - name: Lint
+      - name: Lint check
         run: bun lint:check
 
       - name: Type check
@@ -79,9 +147,25 @@ jobs:
       - name: Test
         run: bun test
 
-      - name: Package verification
+      - name: Build scanner package
         working-directory: packages/scanner
-        run: bun pm pack --dry-run
+        run: bun run build
+
+      - name: Download native Blood binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bun-scan-*
+          path: packages/scanner/dist/bin
+          merge-multiple: true
+
+      - name: Verify bundled binaries and package contents
+        working-directory: packages/scanner
+        run: |
+          set -euo pipefail
+          chmod +x dist/bin/bun-scan-*
+          ls -lh dist/bin/
+          ./dist/bin/bun-scan-linux-x64 --version
+          bun pm pack --dry-run
 
       - name: Determine npm tag
         id: npm-tag
