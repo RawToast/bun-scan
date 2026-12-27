@@ -26,9 +26,7 @@ function parseBloodAdvisories(raw: unknown): Bun.Security.Advisory[] {
   const advisories: Bun.Security.Advisory[] = []
   for (const item of raw) {
     if (!isRecord(item)) continue
-    const level = item.level
-    const pkg = item.package
-    const message = item.message
+    const { level, package: pkg, message } = item
     if ((level !== "fatal" && level !== "warn") || typeof pkg !== "string") continue
     const url = typeof item.url === "string" ? item.url : null
     const description =
@@ -40,6 +38,29 @@ function parseBloodAdvisories(raw: unknown): Bun.Security.Advisory[] {
     advisories.push({ level, package: pkg, url, description })
   }
   return advisories
+}
+
+function buildBloodArgs(binaryPath: string, options: BloodShimOptions): string[] {
+  const args = [binaryPath, "stdin"]
+  const valueFlags: ReadonlyArray<readonly [string, string | undefined]> = [
+    ["--config-dir", options.configDir],
+    ["--source", options.source],
+    ["--api-url", options.apiUrl],
+    ["--registry", options.registryUrl],
+    ["--max-retries", options.maxRetries === undefined ? undefined : String(options.maxRetries)],
+  ]
+  for (const [flag, value] of valueFlags) {
+    if (value !== undefined) args.push(flag, value)
+  }
+  if (options.strict) args.push("--strict")
+  if (options.noBatch) args.push("--no-batch")
+  if (options.allowInsecureLocal) args.push("--allow-insecure-local")
+  return args
+}
+
+function isStrictMode(options: BloodShimOptions, env: Record<string, string | undefined>): boolean {
+  if (options.strict === true) return true
+  return (env.BUN_SCAN_FAIL_ON_SCANNER_ERROR?.toLowerCase() ?? "") === "true"
 }
 
 /**
@@ -54,22 +75,11 @@ export function createBloodScanner(options: BloodShimOptions = {}): Bun.Security
     async scan({ packages }): Promise<Bun.Security.Advisory[]> {
       if (packages.length === 0) return []
 
-      const args = [binaryPath, "stdin"]
-      if (options.configDir) args.push("--config-dir", options.configDir)
-      if (options.source) args.push("--source", options.source)
-      if (options.apiUrl) args.push("--api-url", options.apiUrl)
-      if (options.registryUrl) args.push("--registry", options.registryUrl)
-      if (options.strict) args.push("--strict")
-      if (options.noBatch) args.push("--no-batch")
-      if (options.maxRetries !== undefined) args.push("--max-retries", String(options.maxRetries))
-      if (options.allowInsecureLocal) args.push("--allow-insecure-local")
-
       const payload = JSON.stringify(
         packages.map((pkg) => ({ name: pkg.name, version: pkg.version })),
       )
       const childEnv: Record<string, string | undefined> = { ...process.env, ...options.env }
-
-      const proc = Bun.spawn(args, {
+      const proc = Bun.spawn(buildBloodArgs(binaryPath, options), {
         stdin: new TextEncoder().encode(payload),
         stdout: "pipe",
         stderr: "pipe",
@@ -82,17 +92,11 @@ export function createBloodScanner(options: BloodShimOptions = {}): Bun.Security
         proc.exited,
       ])
 
-      if (stderr.trim().length > 0) {
-        process.stderr.write(stderr)
-      }
-
-      const failStrict =
-        options.strict === true ||
-        (childEnv.BUN_SCAN_FAIL_ON_SCANNER_ERROR?.toLowerCase() ?? "") === "true"
+      if (stderr.trim().length > 0) process.stderr.write(stderr)
 
       if (exitCode !== 0) {
         const message = stderr.trim() || `bun-scan-blood exited with code ${exitCode}`
-        if (failStrict) throw new Error(message)
+        if (isStrictMode(options, childEnv)) throw new Error(message)
         return []
       }
 

@@ -101,6 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           blood --version
+          blood pkg fetch
           blood check
           blood lint
           blood test

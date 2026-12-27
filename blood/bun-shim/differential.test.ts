@@ -114,6 +114,64 @@ const NPM_BULK_FIXTURE: Record<string, unknown[]> = {
   ],
 }
 
+function resolveBatchEntry(q: { package?: { name: string }; page_token?: string }): unknown {
+  if (q.package?.name === "alpha-pkg") {
+    if (!q.page_token) {
+      return {
+        vulns: [{ id: "GHSA-CVSS3-FATAL", modified: "2026-01-01T00:00:00Z" }],
+        next_page_token: "batch-p2",
+      }
+    }
+    return { vulns: [{ id: "GHSA-LOW-WARN", modified: "2026-01-01T00:00:00Z" }] }
+  }
+  if (q.package?.name === "beta-pkg") {
+    return { vulns: [{ id: "GHSA-CVSS4-FATAL", modified: "2026-01-01T00:00:00Z" }] }
+  }
+  return {}
+}
+
+async function handleOsvQuery(req: Request): Promise<Response> {
+  osvRequestCount++
+  if (failMode === "osv-500") return new Response("boom", { status: 500 })
+  const body = SingleQuerySchema.parse(await req.json())
+  if (body.package?.name !== "alpha-pkg") return Response.json({})
+  if (!body.page_token) {
+    return Response.json({
+      vulns: [OSV_VULNS["GHSA-CVSS3-FATAL"]],
+      next_page_token: "page-2",
+    })
+  }
+  return Response.json({ vulns: [OSV_VULNS["GHSA-LOW-WARN"]] })
+}
+
+async function handleOsvBatch(req: Request): Promise<Response> {
+  osvRequestCount++
+  if (failMode === "osv-500") return new Response("boom", { status: 500 })
+  const body = BatchQuerySchema.parse(await req.json())
+  return Response.json({ results: body.queries.map(resolveBatchEntry) })
+}
+
+function handleOsvDetail(pathname: string): Response {
+  osvRequestCount++
+  if (failMode === "osv-500") return new Response("boom", { status: 500 })
+  const id = decodeURIComponent(pathname.slice("/v1/vulns/".length))
+  const vuln = OSV_VULNS[id]
+  return vuln ? Response.json(vuln) : new Response("not found", { status: 404 })
+}
+
+async function handleNpmBulk(req: Request): Promise<Response> {
+  const raw = new Uint8Array(await req.arrayBuffer())
+  const bytes = req.headers.get("content-encoding") === "gzip" ? Bun.gunzipSync(raw) : raw
+  const parsedJson: unknown = JSON.parse(new TextDecoder().decode(bytes))
+  const requested = NpmRequestSchema.parse(parsedJson)
+  const out: Record<string, unknown> = {}
+  for (const name of Object.keys(requested)) {
+    const entry = NPM_BULK_FIXTURE[name]
+    if (entry !== undefined) out[name] = entry
+  }
+  return Response.json(out)
+}
+
 beforeAll(() => {
   process.env.BUN_SCAN_LOG_LEVEL = "error"
   fixtureDir = mkdtempSync(join(tmpdir(), "bun-scan-diff-"))
@@ -121,78 +179,11 @@ beforeAll(() => {
   server = Bun.serve({
     port: 0,
     async fetch(req) {
-      const url = new URL(req.url)
-
-      if (url.pathname === "/v1/query") {
-        osvRequestCount++
-        if (failMode === "osv-500") return new Response("boom", { status: 500 })
-        const body = SingleQuerySchema.parse(await req.json())
-        if (body.package?.name === "alpha-pkg") {
-          if (!body.page_token) {
-            return Response.json({
-              vulns: [OSV_VULNS["GHSA-CVSS3-FATAL"]],
-              next_page_token: "page-2",
-            })
-          }
-          return Response.json({ vulns: [OSV_VULNS["GHSA-LOW-WARN"]] })
-        }
-        return Response.json({})
-      }
-
-      if (url.pathname === "/v1/querybatch") {
-        osvRequestCount++
-        if (failMode === "osv-500") return new Response("boom", { status: 500 })
-        const body = BatchQuerySchema.parse(await req.json())
-        const results = body.queries.map((q) => {
-          if (q.package?.name === "alpha-pkg") {
-            if (!q.page_token) {
-              return {
-                vulns: [{ id: "GHSA-CVSS3-FATAL", modified: "2026-01-01T00:00:00Z" }],
-                next_page_token: "batch-p2",
-              }
-            }
-            return {
-              vulns: [{ id: "GHSA-LOW-WARN", modified: "2026-01-01T00:00:00Z" }],
-            }
-          }
-          if (q.package?.name === "beta-pkg") {
-            return {
-              vulns: [{ id: "GHSA-CVSS4-FATAL", modified: "2026-01-01T00:00:00Z" }],
-            }
-          }
-          return {}
-        })
-        return Response.json({ results })
-      }
-
-      if (url.pathname.startsWith("/v1/vulns/")) {
-        osvRequestCount++
-        if (failMode === "osv-500") return new Response("boom", { status: 500 })
-        const id = decodeURIComponent(url.pathname.slice("/v1/vulns/".length))
-        const vuln = OSV_VULNS[id]
-        if (!vuln) return new Response("not found", { status: 404 })
-        return Response.json(vuln)
-      }
-
-      if (url.pathname === "/-/npm/v1/security/advisories/bulk") {
-        const raw = new Uint8Array(await req.arrayBuffer())
-        const encoding = req.headers.get("content-encoding")
-        const decoded =
-          encoding === "gzip"
-            ? new TextDecoder().decode(Bun.gunzipSync(raw))
-            : new TextDecoder().decode(raw)
-        const parsedJson: unknown = JSON.parse(decoded)
-        const requested = NpmRequestSchema.parse(parsedJson)
-        const out: Record<string, unknown> = {}
-        for (const name of Object.keys(requested)) {
-          const entry = NPM_BULK_FIXTURE[name]
-          if (entry !== undefined) {
-            out[name] = entry
-          }
-        }
-        return Response.json(out)
-      }
-
+      const { pathname } = new URL(req.url)
+      if (pathname === "/v1/query") return await handleOsvQuery(req)
+      if (pathname === "/v1/querybatch") return await handleOsvBatch(req)
+      if (pathname.startsWith("/v1/vulns/")) return handleOsvDetail(pathname)
+      if (pathname === "/-/npm/v1/security/advisories/bulk") return await handleNpmBulk(req)
       return new Response("not found", { status: 404 })
     },
   })

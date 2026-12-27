@@ -1,6 +1,6 @@
 {
   "name": "bun-scan",
-  "version": "2.0.0",
+  "version": "3.0.0-blood.1",
   "description": "Vulnerability scanner for Bun projects",
   "keywords": [
     "audit",
