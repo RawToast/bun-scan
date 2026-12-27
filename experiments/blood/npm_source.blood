@@ -1,0 +1,401 @@
+namespace bun_scan
+
+pub const NPM_BULK_ADVISORY_PATH: str = "/-/npm/v1/security/advisories/bulk"
+pub const NPM_MAX_PACKAGES_PER_REQUEST: u64 = 1_000u64
+
+/// Single advisory returned by npm registry's bulk advisory endpoint.
+@derive(std.Eq, std.Show, std.Json)
+pub struct NpmAdvisory {
+    pub id: std.json.Value,
+    pub title: str = "",
+    @std.Json(omit_empty)
+    pub name: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub module_name: Option<str> = Option.None,
+    pub severity: str = "low",
+    pub vulnerable_versions: str = "",
+    @std.Json(omit_empty)
+    pub patched_versions: Option<str> = Option.None,
+    pub url: str = "",
+    @std.Json(omit_empty)
+    pub overview: Option<str> = Option.None,
+    @std.Json(omit_empty)
+    pub recommendation: Option<str> = Option.None,
+    pub cves: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub github_advisory_id: Option<str> = Option.None,
+}
+
+priv fn npm_id_to_str(val: std.json.Value) -> str {
+    match val {
+        .Str { value } => value.clone(),
+        .Number { value } => value.text.clone(),
+        _ => "",
+    }
+}
+
+/// Maps npm severity strings (`critical`, `high`, `moderate`, `low`, `info`) to `AdvisoryLevel`.
+pub fn map_npm_severity(sev: str) -> AdvisoryLevel {
+    if sev == "critical" || sev == "high" || sev == "CRITICAL" || sev == "HIGH" {
+        AdvisoryLevel.Fatal
+    } else {
+        AdvisoryLevel.Warn
+    }
+}
+
+priv fn is_ghsa_char(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) ||
+    (b >= 97u8 && b <= 122u8) ||
+    (b >= 65u8 && b <= 90u8)
+}
+
+/// Extracts `GHSA-xxxx-xxxx-xxxx` from an advisory URL if present.
+pub fn extract_ghsa_from_url(url: str) -> Option<str> {
+    // Pattern length = 19: "GHSA-" (5) + 4 + "-" + 4 + "-" + 4
+    if url.len() < 19u64 { return Option.None }
+    let limit = url.len() - 19u64
+    for i in 0..=limit {
+        let b0 = url.byte(i)
+        let b1 = url.byte(i + 1u64)
+        let b2 = url.byte(i + 2u64)
+        let b3 = url.byte(i + 3u64)
+        let b4 = url.byte(i + 4u64)
+        let prefix_ok =
+            (b0 == 71u8 || b0 == 103u8) &&
+            (b1 == 72u8 || b1 == 104u8) &&
+            (b2 == 83u8 || b2 == 115u8) &&
+            (b3 == 65u8 || b3 == 97u8) &&
+            b4 == 45u8
+        if !prefix_ok { continue }
+        if url.byte(i + 9u64) != 45u8 || url.byte(i + 14u64) != 45u8 { continue }
+        let ok = true
+        for k in 5..9 { if !is_ghsa_char(url.byte(i + k)) { ok = false } }
+        for k in 10..14 { if !is_ghsa_char(url.byte(i + k)) { ok = false } }
+        for k in 15..19 { if !is_ghsa_char(url.byte(i + k)) { ok = false } }
+        if ok {
+            return Option.Some(url[i..i + 19u64].clone())
+        }
+    }
+    Option.None
+}
+
+priv fn build_npm_aliases(adv: NpmAdvisory) -> Vec<str> {
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    for cve in adv.cves {
+        if !cve.is_empty() && seen.insert(cve.clone()) {
+            out.push(cve.clone())
+        }
+    }
+    if adv.github_advisory_id is .Some(ghsa) {
+        if !ghsa.is_empty() && seen.insert(ghsa.clone()) {
+            out.push(ghsa.clone())
+        }
+    }
+    if extract_ghsa_from_url(adv.url) is .Some(ghsa_url) {
+        if seen.insert(ghsa_url.clone()) {
+            out.push(move ghsa_url)
+        }
+    }
+    out
+}
+
+priv fn truncate_description(text: str) -> Option<str> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return Option.None }
+    if trimmed.len() <= MAX_DESCRIPTION_LENGTH {
+        return Option.Some(trimmed)
+    }
+    let limit = std.num.min(trimmed.len(), MAX_DESCRIPTION_LENGTH)
+    for i in 0..limit {
+        let b = trimmed.byte(i)
+        if b == 46u8 || b == 33u8 || b == 63u8 {
+            return Option.Some(trimmed[0u64..i + 1u64].clone())
+        }
+    }
+    let cut = trimmed.floor_char_boundary(MAX_DESCRIPTION_LENGTH - 3u64)
+    let prefix = trimmed[0u64..cut].clone()
+    Option.Some("${prefix}...")
+}
+
+priv fn npm_advisory_description(adv: NpmAdvisory) -> Option<str> {
+    if adv.overview is .Some(ov) {
+        if truncate_description(ov) is .Some(d) { return Option.Some(d) }
+    }
+    if adv.recommendation is .Some(rec) {
+        if truncate_description(rec) is .Some(d) { return Option.Some(d) }
+    }
+    Option.None
+}
+
+priv fn npm_is_retryable(err: ScanError) -> bool {
+    match err {
+        .Http { .. } => true,
+        .Decode { .. } => true,
+        .HttpStatus { status, .. } => status == 408u16 || status == 429u16 || status >= 500u16,
+        _ => false,
+    }
+}
+
+priv fn npm_retry_delay_ms(attempt: u64) -> i64 {
+    let shift = std.num.min(attempt, 6u64)
+    let mult: u64 = 1u64 << shift
+    std.num.min(1_000u64 * mult, 30_000u64).to_i64()
+}
+
+priv fn build_npm_payload(packages: Vec<PackageSpec>) -> Map<str, Vec<str>> {
+    let payload = Map.new<str, Vec<str>>()
+    for pkg in packages {
+        let versions = match payload.get_view(pkg.name) {
+            .Some(existing) => existing.to_owned(),
+            .None => [],
+        }
+        if !versions.contains(pkg.version) {
+            versions.push(pkg.version.clone())
+        }
+        payload.insert(pkg.name.clone(), move versions)
+    }
+    payload
+}
+
+priv fn execute_npm_bulk_query(
+    chunk: Vec<PackageSpec>,
+    config: NpmConfig,
+    max_retries: u64,
+) -> Vec<NpmAdvisory> needs { http.Client, std.sys.Clock } fails { ScanError } {
+    let payload = build_npm_payload(chunk)
+    let json_text = std.json.encode(payload)
+    let compressed = std.compress.gzip.compress(std.bytes.of_str(json_text).view_of())
+    let url = "${config.registry_url}${NPM_BULK_ADVISORY_PATH}"
+    let timeout = http.ClientTimeout {
+        connect_ms: std.num.min(config.timeout_ms, 10_000u64),
+        headers_ms: config.timeout_ms,
+        total_ms: config.timeout_ms,
+        idle_ms: config.timeout_ms,
+    }
+    let opts = http.RequestOptions {
+        headers: [
+            ("Content-Type", "application/json"),
+            ("Content-Encoding", "gzip"),
+            ("Accept", "application/json"),
+        ],
+        timeout: Option.Some(timeout),
+    }
+
+    let attempt: u64 = 0u64
+    while true {
+        let res: Result<Map<str, Vec<NpmAdvisory>>, ScanError> = try {
+            let resp = try {
+                http.Client.post(
+                    url,
+                    move http.ClientBody.Bytes { data: compressed.clone() },
+                    opts,
+                )?
+            } catch {
+                e => fail ScanError.Http {
+                    path: NPM_BULK_ADVISORY_PATH,
+                    detail: match e {
+                        .Request { url: u, .. } => "transport error for $u",
+                        .Response { status, url: u, .. } => "HTTP $status for $u",
+                    },
+                },
+            }
+            if resp.status < 200u16 || resp.status >= 300u16 {
+                fail ScanError.HttpStatus { path: NPM_BULK_ADVISORY_PATH, status: resp.status }
+            }
+            let body_text = try {
+                std.text.from_utf8(resp.body)?
+            } catch {
+                _ => fail ScanError.Decode { path: NPM_BULK_ADVISORY_PATH, detail: "response is not valid UTF-8" },
+            }
+            try {
+                std.json.decode<Map<str, Vec<NpmAdvisory>>>(body_text)?
+            } catch {
+                _ => fail ScanError.Decode { path: NPM_BULK_ADVISORY_PATH, detail: "invalid npm bulk advisory JSON" },
+            }
+        }
+
+        match res {
+            .Ok(parsed_map) => {
+                let advisories: Vec<NpmAdvisory> = []
+                parsed_map.for_each { pkg_name, list =>
+                    for adv in list {
+                        let fixed = adv.clone()
+                        if fixed.name.is_none() {
+                            fixed.name = Option.Some(pkg_name.clone())
+                        }
+                        advisories.push(move fixed)
+                    }
+                }
+                return advisories
+            },
+            .Err(err) => {
+                if attempt >= max_retries || !npm_is_retryable(err) {
+                    fail err
+                }
+                std.time.sleep(std.time.millis(npm_retry_delay_ms(attempt)))
+                attempt = attempt + 1u64
+            },
+        }
+    }
+    fail ScanError.Http { path: NPM_BULK_ADVISORY_PATH, detail: "npm retry loop exited unexpectedly" }
+}
+
+/// Converts npm advisories into normalized `SecurityAdvisory` values, matching via `semver_satisfies`
+/// and applying ignore rules before order-independent deduplication.
+pub fn process_npm_advisories(
+    advisories: Vec<NpmAdvisory>,
+    packages: Vec<PackageSpec>,
+    ignore: IgnoreConfig = IgnoreConfig {},
+) -> ProcessOutcome needs { std.sys.Clock } {
+    let eligible: Vec<SecurityAdvisory> = []
+    let ignored: Vec<IgnoredFinding> = []
+    let warnings: Vec<str> = []
+    let seen_ignored = Set.new<str>()
+    let warned_keys = Set.new<str>()
+
+    for adv in advisories {
+        let adv_pkg_opt = match adv.name {
+            .Some(n) if !n.is_empty() => Option.Some(n.clone()),
+            _ => adv.module_name.clone(),
+        }
+        let adv_pkg = match adv_pkg_opt {
+            .Some(n) if !n.is_empty() => n,
+            _ => continue,
+        }
+        let adv_id = npm_id_to_str(adv.id)
+        if adv_id.is_empty() { continue }
+        let aliases = build_npm_aliases(adv)
+
+        for pkg in packages {
+            if pkg.name != adv_pkg { continue }
+            if !semver_satisfies(pkg.version, adv.vulnerable_versions) { continue }
+
+            match check_ignore(adv_id, aliases, pkg.name, ignore) {
+                .Ignored { reason, missing_reason } => {
+                    let ig_key = "${pkg.name}:${adv_id}"
+                    if seen_ignored.insert(move ig_key) {
+                        ignored.push(IgnoredFinding {
+                            id: adv_id.clone(),
+                            package: pkg.name.clone(),
+                            reason: reason.clone(),
+                        })
+                    }
+                    if missing_reason {
+                        let w_key = "missing_reason:${pkg.name}"
+                        if warned_keys.insert(move w_key) {
+                            warnings.push("Ignore rule for ${pkg.name} has no reason documented")
+                        }
+                    }
+                },
+                .InvalidExpiry { raw } => {
+                    let w_key = "bad_expiry:${pkg.name}:${raw}"
+                    if warned_keys.insert(move w_key) {
+                        warnings.push("Invalid ignore expiry date \"${raw}\" for ${pkg.name}")
+                    }
+                    eligible.push(SecurityAdvisory {
+                        id: adv_id.clone(),
+                        package: pkg.name.clone(),
+                        level: map_npm_severity(adv.severity),
+                        message: if adv.title.is_empty() { "Security advisory ${adv_id}" } else { adv.title.clone() },
+                        url: if adv.url.is_empty() { Option.None } else { Option.Some(adv.url.clone()) },
+                        description: npm_advisory_description(adv),
+                        aliases: aliases.clone(),
+                    })
+                },
+                .Keep => {
+                    eligible.push(SecurityAdvisory {
+                        id: adv_id.clone(),
+                        package: pkg.name.clone(),
+                        level: map_npm_severity(adv.severity),
+                        message: if adv.title.is_empty() { "Security advisory ${adv_id}" } else { adv.title.clone() },
+                        url: if adv.url.is_empty() { Option.None } else { Option.Some(adv.url.clone()) },
+                        description: npm_advisory_description(adv),
+                        aliases: aliases.clone(),
+                    })
+                },
+            }
+        }
+    }
+
+    ProcessOutcome {
+        advisories: deduplicate_advisories(eligible),
+        ignored,
+        warnings,
+    }
+}
+
+/// End-to-end npm Registry bulk advisory scan.
+pub fn scan_packages_npm(
+    packages: Vec<PackageSpec>,
+    config: NpmConfig = NpmConfig {},
+    ignore: IgnoreConfig = IgnoreConfig {},
+    fail_on_scanner_error: bool = false,
+    max_retries: u64 = 2u64,
+) -> ScanReport needs { http.Client, std.sys.Clock } fails { ScanError } {
+    if packages.is_empty() {
+        return ScanReport {}
+    }
+
+    // Deduplicate input packages
+    let seen = Set.new<str>()
+    let unique: Vec<PackageSpec> = []
+    for pkg in packages {
+        let key = "${pkg.name.len()}:${pkg.name}:${pkg.version}"
+        if seen.insert(move key) {
+            unique.push(pkg.clone())
+        }
+    }
+
+    let raw_advisories: Vec<NpmAdvisory> = []
+    let warnings: Vec<str> = []
+    let complete_packages: u64 = 0u64
+    let incomplete_packages: u64 = 0u64
+    let first_err = ""
+
+    let idx: u64 = 0u64
+    while idx < unique.len() {
+        let end = std.num.min(idx + NPM_MAX_PACKAGES_PER_REQUEST, unique.len())
+        let chunk: Vec<PackageSpec> = []
+        for j in idx..end {
+            chunk.push(unique[j].clone())
+        }
+        let chunk_len = chunk.len()
+
+        let res = try execute_npm_bulk_query(chunk, config, max_retries)
+        match res {
+            .Ok(advs) => {
+                complete_packages = complete_packages + chunk_len
+                for a in move advs {
+                    raw_advisories.push(move a)
+                }
+            },
+            .Err(err) => {
+                incomplete_packages = incomplete_packages + chunk_len
+                let msg = "npm bulk query failed: $err"
+                if first_err.is_empty() { first_err = msg.clone() }
+                warnings.push(move msg)
+                if fail_on_scanner_error {
+                    fail ScanError.IncompleteScan {
+                        incomplete_count: unique.len() - complete_packages,
+                        detail: first_err,
+                    }
+                }
+            },
+        }
+        idx = end
+    }
+
+    let processed = process_npm_advisories(raw_advisories, unique, ignore)
+    for w in processed.warnings {
+        warnings.push(w.clone())
+    }
+
+    ScanReport {
+        advisories: processed.advisories,
+        ignored: processed.ignored,
+        warnings,
+        complete_packages,
+        incomplete_packages,
+    }
+}

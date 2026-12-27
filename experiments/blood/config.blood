@@ -105,6 +105,10 @@ priv fn parse_log_level(s: str) -> Option<LogLevel> {
 }
 
 priv fn merge_config(file: Option<RawConfigFile>) -> AppConfig needs { std.sys.Env } {
+    let env_source = match std.sys.Env.var("BUN_SCAN_SOURCE") {
+        .Some(v) => parse_source_kind(v.trim()),
+        .None => SourceKind.Osv,
+    }
     let env_fail_strict = parse_env_bool("BUN_SCAN_FAIL_ON_SCANNER_ERROR")
     let env_log_level = match std.sys.Env.var("BUN_SCAN_LOG_LEVEL") {
         .Some(v) => parse_log_level(v.trim()) ?? LogLevel.Info,
@@ -125,7 +129,7 @@ priv fn merge_config(file: Option<RawConfigFile>) -> AppConfig needs { std.sys.E
     let env_npm_timeout = parse_env_positive_u64("NPM_SCANNER_TIMEOUT_MS") ?? 30_000u64
 
     let cfg = AppConfig {
-        source: SourceKind.Osv,
+        source: env_source,
         log_level: env_log_level,
         bun_report_warnings: true,
         fail_on_scanner_error: env_fail_strict ?? false,

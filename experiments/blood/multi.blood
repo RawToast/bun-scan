@@ -1,0 +1,95 @@
+namespace bun_scan
+
+/// Runs a single named source (`Osv` or `Npm`) and returns a `Result<ScanReport, ScanError>`.
+priv fn run_one_source(
+    kind: SourceKind,
+    packages: Vec<PackageSpec>,
+    app_cfg: AppConfig,
+) -> Result<ScanReport, ScanError> needs { http.Client, std.sys.Clock } {
+    match kind {
+        .Osv => try scan_packages_osv(packages, app_cfg.osv, app_cfg.ignore),
+        .Npm => try scan_packages_npm(
+            packages,
+            app_cfg.npm,
+            app_cfg.ignore,
+            app_cfg.fail_on_scanner_error,
+            app_cfg.osv.max_retries,
+        ),
+        .Both => try scan_packages_osv(packages, app_cfg.osv, app_cfg.ignore),
+    }
+}
+
+/// Multi-source scanner supporting `osv`, `npm`, or `both` (running OSV + npm concurrently via
+/// `std.tasks.par_map` and merging advisories with alias-group deduplication keeping highest severity).
+pub fn scan_packages_multi(
+    packages: Vec<PackageSpec>,
+    app_cfg: AppConfig,
+) -> ScanReport needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { ScanError } {
+    match app_cfg.source {
+        .Osv => return scan_packages_osv(packages, app_cfg.osv, app_cfg.ignore)?,
+        .Npm => return scan_packages_npm(
+            packages,
+            app_cfg.npm,
+            app_cfg.ignore,
+            app_cfg.fail_on_scanner_error,
+            app_cfg.osv.max_retries,
+        )?,
+        .Both => {},
+    }
+
+    let sources: Vec<SourceKind> = [SourceKind.Osv, SourceKind.Npm]
+    let results = std.tasks.par_map<SourceKind, Result<ScanReport, ScanError>>(sources.view_of()) { kind =>
+        run_one_source(kind, packages, app_cfg)
+    }
+
+    let combined_advisories: Vec<SecurityAdvisory> = []
+    let combined_ignored: Vec<IgnoredFinding> = []
+    let seen_ignored = Set.new<str>()
+    let combined_warnings: Vec<str> = []
+    let complete_sum: u64 = 0u64
+    let incomplete_sum: u64 = 0u64
+    let failed_sources: Vec<str> = []
+
+    for i in 0..results.len() {
+        let src_name = if i == 0u64 { "osv" } else { "npm" }
+        match results[i] {
+            .Ok(rep) => {
+                complete_sum = complete_sum + rep.complete_packages
+                incomplete_sum = incomplete_sum + rep.incomplete_packages
+                for a in rep.advisories {
+                    combined_advisories.push(a.clone())
+                }
+                for ig in rep.ignored {
+                    let k = "${ig.package}:${ig.id}"
+                    if seen_ignored.insert(move k) {
+                        combined_ignored.push(ig.clone())
+                    }
+                }
+                for w in rep.warnings {
+                    combined_warnings.push("[${src_name}] ${w}")
+                }
+            },
+            .Err(err) => {
+                incomplete_sum = incomplete_sum + packages.len()
+                let msg = "${src_name}: ${err}"
+                failed_sources.push(msg.clone())
+                combined_warnings.push(move msg)
+            },
+        }
+    }
+
+    if app_cfg.fail_on_scanner_error && !failed_sources.is_empty() {
+        fail ScanError.IncompleteScan {
+            incomplete_count: incomplete_sum,
+            detail: std.text.join(failed_sources, "; "),
+        }
+    }
+
+    ScanReport {
+        advisories: deduplicate_advisories(combined_advisories),
+        ignored: combined_ignored,
+        warnings: combined_warnings,
+        complete_packages: complete_sum,
+        incomplete_packages: incomplete_sum,
+    }
+}

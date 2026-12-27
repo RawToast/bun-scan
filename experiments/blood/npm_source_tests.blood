@@ -1,0 +1,100 @@
+namespace bun_scan
+
+test "npm bulk query sends gzipped JSON, parses numeric/string IDs, and matches semver ranges" {
+    let npm_resp = r#"{"lodash":[{"id":1097679,"title":"Command Injection in lodash","severity":"high","vulnerable_versions":"<4.17.21","url":"https://github.com/advisories/GHSA-35jh-r3h4-6jhm","cves":["CVE-2021-23337"]},{"id":"GHSA-SAFE","title":"Does not match version","severity":"critical","vulnerable_versions":"<3.0.0","url":"https://github.com/advisories/GHSA-1111-2222-3333"}]}"#
+
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: NPM_BULK_ADVISORY_PATH },
+                reply: http.StubReply.Ok {
+                    status: 200u16,
+                    body: std.bytes.of_str(npm_resp),
+                },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let pkgs: Vec<PackageSpec> = [PackageSpec { name: "lodash", version: "4.17.20" }]
+        let report = scan_packages_npm(
+            pkgs,
+            NpmConfig { registry_url: "https://npm.test" },
+            IgnoreConfig {},
+            false,
+            0u64,
+        )?
+
+        assert report.complete_packages == 1u64
+        assert report.incomplete_packages == 0u64
+        assert report.advisories.len() == 1u64
+        assert report.advisories[0u64].id == "1097679"
+        assert report.advisories[0u64].package == "lodash"
+        assert report.advisories[0u64].level is .Fatal
+        // Extracted GHSA from advisory URL + kept CVE alias!
+        assert report.advisories[0u64].aliases.contains("CVE-2021-23337")
+        assert report.advisories[0u64].aliases.contains("GHSA-35jh-r3h4-6jhm")
+
+        // Verify the sent request body is valid gzipped JSON matching {"lodash":["4.17.20"]}
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        let is_valid_gzip = match reqs[0u64].body {
+            .Bytes { data } => {
+                let inflated = std.compress.gzip.decompress(data.view_of(), 65536u64)?
+                let text = std.text.from_utf8(inflated)?
+                text.contains("lodash") && text.contains("4.17.20")
+            },
+            _ => false,
+        }
+        assert is_valid_gzip
+    }
+}
+
+test "npm source retries 503 with virtual clock and fails fast on 400" {
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: NPM_BULK_ADVISORY_PATH },
+                reply: http.StubReply.Ok { status: 503u16, body: std.bytes.of_str("busy") },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        http.Client.Stub(move stub),
+    } {
+        let pkgs: Vec<PackageSpec> = [PackageSpec { name: "lodash", version: "4.17.20" }]
+        let res = try scan_packages_npm(
+            pkgs,
+            NpmConfig { registry_url: "https://npm.test" },
+            IgnoreConfig {},
+            true,
+            2u64,
+        )
+        assert res is .Err(.IncompleteScan { .. })
+        assert http.ClientStubCtrl.request_count() == 3u64
+
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: Option.Some(http.Method.Post),
+            matcher: http.StubMatch.Exact { path: NPM_BULK_ADVISORY_PATH },
+            reply: http.StubReply.Ok { status: 400u16, body: std.bytes.of_str("bad") },
+        })
+        let bad = try scan_packages_npm(
+            pkgs,
+            NpmConfig { registry_url: "https://npm.test" },
+            IgnoreConfig {},
+            true,
+            2u64,
+        )
+        assert bad is .Err(.IncompleteScan { .. })
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}

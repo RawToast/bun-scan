@@ -165,13 +165,13 @@ priv fn format_report_text(scanned: u64, report: ScanReport) -> str {
 }
 
 priv fn usage_text() -> str {
-    "bun-scan (Blood prototype)\n\nUsage:\n  bun_scan test <pkg@version> [pkg@version...]\n  bun_scan scan <package.json>\n  bun_scan match <vulns.json> <pkg@version> [pkg@version...]\n  bun_scan stdin\n  bun_scan --help\n\nOptions:\n  --json             Output JSON array of advisories\n  --strict           Fail on scanner/network errors\n  --no-batch         Use /v1/query instead of /v1/querybatch\n  --api-url <url>    Override OSV API base URL\n  --config-dir <dir> Directory to search for .bun-scan.json\n"
+    "bun-scan (Blood prototype)\n\nUsage:\n  bun_scan test <pkg@version> [pkg@version...]\n  bun_scan scan <package.json>\n  bun_scan match <vulns.json> <pkg@version> [pkg@version...]\n  bun_scan stdin\n  bun_scan --help\n\nOptions:\n  --source <src>     Vulnerability source: osv, npm, both\n  --json             Output JSON array of advisories\n  --strict           Fail on scanner/network errors\n  --no-batch         Use /v1/query instead of /v1/querybatch\n  --api-url <url>    Override OSV API base URL\n  --registry <url>   Override npm registry URL\n  --config-dir <dir> Directory to search for .bun-scan.json\n"
 }
 
-/// Core CLI runner taking explicit args and using Blood effects (`Env`, `Fs`, `Stdio`, `Clock`, `http.Client`).
+/// Core CLI runner taking explicit args and using Blood effects (`Env`, `Fs`, `Stdio`, `Clock`, `Tasks`, `http.Client`).
 pub fn run_cli(
     args: Vec<str>,
-) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, http.Client } {
     if args.is_empty() {
         write_stdout(usage_text())
         return 0u8
@@ -181,6 +181,8 @@ pub fn run_cli(
     let cli_strict = false
     let cli_no_batch = false
     let cli_api_url: Option<str> = Option.None
+    let cli_registry_url: Option<str> = Option.None
+    let cli_source: Option<SourceKind> = Option.None
     let config_dir = "."
     let positionals: Vec<str> = []
 
@@ -196,6 +198,20 @@ pub fn run_cli(
             cli_strict = true
         } else if arg == "--no-batch" {
             cli_no_batch = true
+        } else if arg == "--source" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("error: --source requires osv, npm, or both")
+                return 2u8
+            }
+            i = i + 1u64
+            let s = args[i]
+            if s == "osv" { cli_source = Option.Some(SourceKind.Osv) }
+            else if s == "npm" { cli_source = Option.Some(SourceKind.Npm) }
+            else if s == "both" { cli_source = Option.Some(SourceKind.Both) }
+            else {
+                std.sys.Stdio.eprintln("error: invalid --source value: $s (expected osv, npm, or both)")
+                return 2u8
+            }
         } else if arg == "--api-url" {
             if i + 1u64 >= args.len() {
                 std.sys.Stdio.eprintln("error: --api-url requires a value")
@@ -203,6 +219,13 @@ pub fn run_cli(
             }
             i = i + 1u64
             cli_api_url = Option.Some(args[i].clone())
+        } else if arg == "--registry" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("error: --registry requires a value")
+                return 2u8
+            }
+            i = i + 1u64
+            cli_registry_url = Option.Some(args[i].clone())
         } else if arg == "--config-dir" {
             if i + 1u64 >= args.len() {
                 std.sys.Stdio.eprintln("error: --config-dir requires a value")
@@ -238,6 +261,12 @@ pub fn run_cli(
     }
     if cli_api_url is .Some(u) {
         app_cfg.osv.api_base_url = u
+    }
+    if cli_registry_url is .Some(u) {
+        app_cfg.npm.registry_url = u
+    }
+    if cli_source is .Some(s) {
+        app_cfg.source = s
     }
 
     let cmd = positionals[0u64]
@@ -338,7 +367,7 @@ pub fn run_cli(
     }
 
     let scanned_count = packages.len()
-    let scan_res = try scan_packages_osv(packages, app_cfg.osv, app_cfg.ignore)
+    let scan_res = try scan_packages_multi(packages, app_cfg)
     match scan_res {
         .Err(err) => {
             std.sys.Stdio.eprintln("bun-scan scan failed: $err")

@@ -1,0 +1,89 @@
+namespace bun_scan
+
+test "multi-source both runs OSV and npm in parallel and deduplicates overlapping aliases keeping Fatal" {
+    // OSV reports GHSA-35jh-r3h4-6jhm as WARN (low DB severity, no CVSS)
+    let osv_resp = r#"{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm","summary":"OSV view","aliases":["CVE-2021-23337"],"database_specific":{"severity":"LOW"}}]}"#
+    // npm reports numeric ID 1097679 with same GHSA/CVE as HIGH (FATAL)
+    let npm_resp = r#"{"lodash":[{"id":1097679,"title":"Command Injection in lodash","severity":"high","vulnerable_versions":"<4.17.21","url":"https://github.com/advisories/GHSA-35jh-r3h4-6jhm","cves":["CVE-2021-23337"]}]}"#
+
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(osv_resp) },
+            },
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: NPM_BULK_ADVISORY_PATH },
+                reply: http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(npm_resp) },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        std.tasks.PoolTasks,
+        http.Client.Stub(move stub),
+    } {
+        let cfg = AppConfig {
+            source: SourceKind.Both,
+            osv: OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64 },
+            npm: NpmConfig { registry_url: "https://npm.test" },
+        }
+        let report = scan_packages_multi([PackageSpec { name: "lodash", version: "4.17.20" }], cfg)?
+        assert report.warnings.is_empty()
+        // Both sources reported the same vulnerability under different primary IDs -> collapsed into 1 Fatal!
+        assert report.advisories.len() == 1u64
+        assert report.advisories[0u64].level is .Fatal
+        assert report.advisories[0u64].aliases.contains("CVE-2021-23337")
+        assert report.advisories[0u64].aliases.contains("GHSA-35jh-r3h4-6jhm")
+        assert http.ClientStubCtrl.request_count() == 2u64
+    }
+}
+
+test "multi-source lenient mode preserves surviving source when one source fails, strict mode fails" {
+    let osv_resp = r#"{"vulns":[{"id":"GHSA-ONLY-OSV","summary":"OSV hit","database_specific":{"severity":"HIGH"}}]}"#
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: "/v1/query" },
+                reply: http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(osv_resp) },
+            },
+            http.StubRoute {
+                method: Option.Some(http.Method.Post),
+                matcher: http.StubMatch.Exact { path: NPM_BULK_ADVISORY_PATH },
+                reply: http.StubReply.Ok { status: 500u16, body: std.bytes.of_str("down") },
+            },
+        ],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        std.tasks.PoolTasks,
+        http.Client.Stub(move stub),
+    } {
+        let pkgs: Vec<PackageSpec> = [PackageSpec { name: "lodash", version: "4.17.20" }]
+
+        let lenient_cfg = AppConfig {
+            source: SourceKind.Both,
+            fail_on_scanner_error: false,
+            osv: OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64, fail_on_scanner_error: false },
+            npm: NpmConfig { registry_url: "https://npm.test" },
+        }
+        let lenient = scan_packages_multi(pkgs, lenient_cfg)?
+        assert lenient.advisories.len() == 1u64
+        assert lenient.advisories[0u64].id == "GHSA-ONLY-OSV"
+        assert !lenient.warnings.is_empty()
+
+        let strict_cfg = AppConfig {
+            source: SourceKind.Both,
+            fail_on_scanner_error: true,
+            osv: OsvConfig { api_base_url: "https://osv.test/v1", max_retries: 0u64, fail_on_scanner_error: true },
+            npm: NpmConfig { registry_url: "https://npm.test" },
+        }
+        let strict_res = try scan_packages_multi(pkgs, strict_cfg)
+        assert strict_res is .Err(.IncompleteScan { .. })
+    }
+}

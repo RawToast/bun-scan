@@ -35,6 +35,7 @@ test "run_cli loads .bun-scan.json, respects bunReportWarnings, and scans packag
         std.sys.Env.Test,
         std.sys.Stdio.Capture,
         std.sys.Clock.Test,
+        std.tasks.PoolTasks,
         http.Client.Stub(move stub),
     } {
         std.sys.Fs.make_dir_all("/proj")?

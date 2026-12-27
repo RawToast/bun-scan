@@ -1,0 +1,361 @@
+namespace bun_scan
+
+@derive(Copy, std.Eq, std.Show)
+priv enum RangeOp {
+    Any,
+    Eq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+}
+
+@derive(std.Eq, std.Show)
+priv struct Comparator {
+    op: RangeOp,
+    version: SemVer,
+}
+
+priv struct PartialVer {
+    major: Option<u64>,
+    minor: Option<u64>,
+    patch: Option<u64>,
+    prerelease: Vec<str>,
+}
+
+priv fn is_wildcard_token(s: str) -> bool {
+    s == "*" || s == "x" || s == "X"
+}
+
+priv fn parse_partial_num(s: str) -> Option<u64> fails { BadSemVer } {
+    if is_wildcard_token(s) {
+        return Option.None
+    }
+    if s.is_empty() {
+        fail BadSemVer { raw: s.clone() }
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            fail BadSemVer { raw: s.clone() }
+        }
+    }
+    let val = try { std.num.parse_u64(s)? } catch { _ => fail BadSemVer { raw: s.clone() } }
+    Option.Some(val)
+}
+
+priv fn parse_partial_version(raw: str) -> PartialVer fails { BadSemVer } {
+    let trimmed = raw.trim()
+    let s = if (trimmed.starts_with("v") || trimmed.starts_with("V")) && trimmed.len() > 1u64 {
+        trimmed[1u64..trimmed.len()].clone()
+    } else {
+        trimmed
+    }
+    if s.is_empty() {
+        fail BadSemVer { raw: raw.clone() }
+    }
+
+    // Strip +build metadata
+    let without_build: str = try {
+        let plus = s.find("+")?
+        s[0u64..plus].clone()
+    } catch {
+        NotFound { .. } => s.clone(),
+    }
+
+    // Split optional -prerelease
+    let core = without_build.clone()
+    let prerelease: Vec<str> = []
+    let dash_pos: Option<u64> = try {
+        Option.Some(without_build.find("-")?)
+    } catch {
+        NotFound { .. } => Option.None,
+    }
+    if dash_pos is .Some(dash) {
+        core = without_build[0u64..dash].clone()
+        let pre_str = without_build[dash + 1u64..without_build.len()].clone()
+        if pre_str.is_empty() {
+            fail BadSemVer { raw: raw.clone() }
+        }
+        let idents = pre_str.split(".")
+        for ident in move idents {
+            if ident.is_empty() { fail BadSemVer { raw: raw.clone() } }
+            prerelease.push(move ident)
+        }
+    }
+
+    let parts = core.split(".")
+    if parts.is_empty() || parts.len() > 3u64 {
+        fail BadSemVer { raw: raw.clone() }
+    }
+
+    let major = parse_partial_num(parts[0u64])?
+    let minor: Option<u64> = if parts.len() >= 2u64 { parse_partial_num(parts[1u64])? } else { Option.None }
+    let patch: Option<u64> = if parts.len() >= 3u64 { parse_partial_num(parts[2u64])? } else { Option.None }
+
+    PartialVer { major, minor, patch, prerelease }
+}
+
+priv fn zero_ver(major: u64, minor: u64, patch: u64) -> SemVer {
+    SemVer { major, minor, patch, prerelease: [] }
+}
+
+priv fn pre_zero_ver(major: u64, minor: u64, patch: u64) -> SemVer {
+    SemVer { major, minor, patch, prerelease: ["0"] }
+}
+
+priv fn expand_tilde(p: PartialVer, mut out: Vec<Comparator>) {
+    match (p.major, p.minor, p.patch) {
+        (.None, _, _) => out.push(Comparator { op: RangeOp.Any, version: zero_ver(0u64, 0u64, 0u64) }),
+        (.Some(maj), .None, _) => {
+            out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, 0u64, 0u64) })
+            out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj + 1u64, 0u64, 0u64) })
+        },
+        (.Some(maj), .Some(min), .None) => {
+            out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, min, 0u64) })
+            out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj, min + 1u64, 0u64) })
+        },
+        (.Some(maj), .Some(min), .Some(pat)) => {
+            out.push(Comparator { op: RangeOp.Gte, version: SemVer { major: maj, minor: min, patch: pat, prerelease: p.prerelease.clone() } })
+            out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj, min + 1u64, 0u64) })
+        },
+    }
+}
+
+priv fn expand_caret(p: PartialVer, mut out: Vec<Comparator>) {
+    match (p.major, p.minor, p.patch) {
+        (.None, _, _) => out.push(Comparator { op: RangeOp.Any, version: zero_ver(0u64, 0u64, 0u64) }),
+        (.Some(maj), .None, _) => {
+            out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, 0u64, 0u64) })
+            out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj + 1u64, 0u64, 0u64) })
+        },
+        (.Some(maj), .Some(min), .None) => {
+            out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, min, 0u64) })
+            let upper = if maj == 0u64 {
+                pre_zero_ver(0u64, min + 1u64, 0u64)
+            } else {
+                pre_zero_ver(maj + 1u64, 0u64, 0u64)
+            }
+            out.push(Comparator { op: RangeOp.Lt, version: upper })
+        },
+        (.Some(maj), .Some(min), .Some(pat)) => {
+            out.push(Comparator { op: RangeOp.Gte, version: SemVer { major: maj, minor: min, patch: pat, prerelease: p.prerelease.clone() } })
+            let upper = if maj > 0u64 {
+                pre_zero_ver(maj + 1u64, 0u64, 0u64)
+            } else if min > 0u64 {
+                pre_zero_ver(0u64, min + 1u64, 0u64)
+            } else {
+                pre_zero_ver(0u64, 0u64, pat + 1u64)
+            }
+            out.push(Comparator { op: RangeOp.Lt, version: upper })
+        },
+    }
+}
+
+priv fn expand_bare_or_eq(p: PartialVer, mut out: Vec<Comparator>) {
+    match (p.major, p.minor, p.patch) {
+        (.None, _, _) => out.push(Comparator { op: RangeOp.Any, version: zero_ver(0u64, 0u64, 0u64) }),
+        (.Some(maj), .None, _) => {
+            out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, 0u64, 0u64) })
+            out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj + 1u64, 0u64, 0u64) })
+        },
+        (.Some(maj), .Some(min), .None) => {
+            out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, min, 0u64) })
+            out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj, min + 1u64, 0u64) })
+        },
+        (.Some(maj), .Some(min), .Some(pat)) => {
+            out.push(Comparator { op: RangeOp.Eq, version: SemVer { major: maj, minor: min, patch: pat, prerelease: p.prerelease.clone() } })
+        },
+    }
+}
+
+priv fn expand_op_comparator(op: RangeOp, p: PartialVer, mut out: Vec<Comparator>) {
+    match op {
+        .Any => out.push(Comparator { op: RangeOp.Any, version: zero_ver(0u64, 0u64, 0u64) }),
+        .Eq => expand_bare_or_eq(p, mut out),
+        .Gt => match (p.major, p.minor, p.patch) {
+            (.None, _, _) => out.push(Comparator { op: RangeOp.Lt, version: zero_ver(0u64, 0u64, 0u64) }), // impossible
+            (.Some(maj), .None, _) => out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj + 1u64, 0u64, 0u64) }),
+            (.Some(maj), .Some(min), .None) => out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, min + 1u64, 0u64) }),
+            (.Some(maj), .Some(min), .Some(pat)) => {
+                out.push(Comparator { op: RangeOp.Gt, version: SemVer { major: maj, minor: min, patch: pat, prerelease: p.prerelease.clone() } })
+            },
+        },
+        .Gte => match (p.major, p.minor, p.patch) {
+            (.None, _, _) => out.push(Comparator { op: RangeOp.Any, version: zero_ver(0u64, 0u64, 0u64) }),
+            (.Some(maj), .None, _) => out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, 0u64, 0u64) }),
+            (.Some(maj), .Some(min), .None) => out.push(Comparator { op: RangeOp.Gte, version: zero_ver(maj, min, 0u64) }),
+            (.Some(maj), .Some(min), .Some(pat)) => {
+                out.push(Comparator { op: RangeOp.Gte, version: SemVer { major: maj, minor: min, patch: pat, prerelease: p.prerelease.clone() } })
+            },
+        },
+        .Lt => match (p.major, p.minor, p.patch) {
+            (.None, _, _) => out.push(Comparator { op: RangeOp.Lt, version: zero_ver(0u64, 0u64, 0u64) }),
+            (.Some(maj), .None, _) => out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj, 0u64, 0u64) }),
+            (.Some(maj), .Some(min), .None) => out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj, min, 0u64) }),
+            (.Some(maj), .Some(min), .Some(pat)) => {
+                out.push(Comparator { op: RangeOp.Lt, version: SemVer { major: maj, minor: min, patch: pat, prerelease: p.prerelease.clone() } })
+            },
+        },
+        .Lte => match (p.major, p.minor, p.patch) {
+            (.None, _, _) => out.push(Comparator { op: RangeOp.Any, version: zero_ver(0u64, 0u64, 0u64) }),
+            (.Some(maj), .None, _) => out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj + 1u64, 0u64, 0u64) }),
+            (.Some(maj), .Some(min), .None) => out.push(Comparator { op: RangeOp.Lt, version: pre_zero_ver(maj, min + 1u64, 0u64) }),
+            (.Some(maj), .Some(min), .Some(pat)) => {
+                out.push(Comparator { op: RangeOp.Lte, version: SemVer { major: maj, minor: min, patch: pat, prerelease: p.prerelease.clone() } })
+            },
+        },
+    }
+}
+
+priv fn split_whitespace_tokens(s: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let start: Option<u64> = Option.None
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let is_ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if is_ws {
+            if start is .Some(st) {
+                tokens.push(s[st..i].clone())
+                start = Option.None
+            }
+        } else if start.is_none() {
+            start = Option.Some(i)
+        }
+    }
+    if start is .Some(st) {
+        tokens.push(s[st..s.len()].clone())
+    }
+    tokens
+}
+
+priv fn is_operator_only(tok: str) -> bool {
+    tok == ">=" || tok == "<=" || tok == ">" || tok == "<" || tok == "=" || tok == "^" || tok == "~" || tok == "~>"
+}
+
+priv fn parse_single_token(tok: str, mut out: Vec<Comparator>) fails { BadSemVer } {
+    if tok.starts_with(">=") {
+        let p = parse_partial_version(tok[2u64..tok.len()].clone())?
+        expand_op_comparator(RangeOp.Gte, p, mut out)
+    } else if tok.starts_with("<=") {
+        let p = parse_partial_version(tok[2u64..tok.len()].clone())?
+        expand_op_comparator(RangeOp.Lte, p, mut out)
+    } else if tok.starts_with("~>") {
+        let p = parse_partial_version(tok[2u64..tok.len()].clone())?
+        expand_tilde(p, mut out)
+    } else if tok.starts_with(">") {
+        let p = parse_partial_version(tok[1u64..tok.len()].clone())?
+        expand_op_comparator(RangeOp.Gt, p, mut out)
+    } else if tok.starts_with("<") {
+        let p = parse_partial_version(tok[1u64..tok.len()].clone())?
+        expand_op_comparator(RangeOp.Lt, p, mut out)
+    } else if tok.starts_with("=") {
+        let p = parse_partial_version(tok[1u64..tok.len()].clone())?
+        expand_bare_or_eq(p, mut out)
+    } else if tok.starts_with("^") {
+        let p = parse_partial_version(tok[1u64..tok.len()].clone())?
+        expand_caret(p, mut out)
+    } else if tok.starts_with("~") {
+        let p = parse_partial_version(tok[1u64..tok.len()].clone())?
+        expand_tilde(p, mut out)
+    } else {
+        let p = parse_partial_version(tok)?
+        expand_bare_or_eq(p, mut out)
+    }
+}
+
+priv fn parse_clause(clause: str) -> Vec<Comparator> fails { BadSemVer } {
+    let trimmed = clause.trim()
+    let out: Vec<Comparator> = []
+    if trimmed.is_empty() || trimmed == "*" {
+        out.push(Comparator { op: RangeOp.Any, version: zero_ver(0u64, 0u64, 0u64) })
+        return out
+    }
+
+    let raw_tokens = split_whitespace_tokens(trimmed)
+    // Rejoin split operator + version tokens like ">= 1.0.0"
+    let tokens: Vec<str> = []
+    let i: u64 = 0u64
+    while i < raw_tokens.len() {
+        let tok = raw_tokens[i]
+        if is_operator_only(tok) && i + 1u64 < raw_tokens.len() {
+            let next_tok = raw_tokens[i + 1u64]
+            tokens.push("${tok}${next_tok}")
+            i = i + 2u64
+        } else {
+            tokens.push(tok.clone())
+            i = i + 1u64
+        }
+    }
+
+    // Check hyphen range: `A - B`
+    if tokens.len() == 3u64 && tokens[1u64] == "-" {
+        let lo = parse_partial_version(tokens[0u64])?
+        let hi = parse_partial_version(tokens[2u64])?
+        expand_op_comparator(RangeOp.Gte, lo, mut out)
+        expand_op_comparator(RangeOp.Lte, hi, mut out)
+        return out
+    }
+
+    for tok in tokens {
+        parse_single_token(tok, mut out)?
+    }
+    out
+}
+
+priv fn comparator_matches(v: SemVer, c: Comparator) -> bool {
+    match c.op {
+        .Any => true,
+        .Eq => compare_semver(v, c.version) is .Equal,
+        .Lt => compare_semver(v, c.version) is .Less,
+        .Lte => compare_semver(v, c.version) is .Less | .Equal,
+        .Gt => compare_semver(v, c.version) is .Greater,
+        .Gte => compare_semver(v, c.version) is .Greater | .Equal,
+    }
+}
+
+priv fn clause_matches(v: SemVer, comparators: Vec<Comparator>) -> bool {
+    for c in comparators {
+        if !comparator_matches(v, c) {
+            return false
+        }
+    }
+
+    // npm SemVer prerelease rule: a prerelease version only satisfies a comparator set if
+    // at least one comparator in the set has a prerelease tag AND shares the same (M, m, p) tuple.
+    if !v.prerelease.is_empty() {
+        let allowed = for c in comparators {
+            if !c.version.prerelease.is_empty() &&
+               c.version.major == v.major &&
+               c.version.minor == v.minor &&
+               c.version.patch == v.patch {
+                break true
+            }
+        } else {
+            false
+        }
+        if !allowed {
+            return false
+        }
+    }
+
+    true
+}
+
+/// Evaluates whether a SemVer string satisfies an npm-style version range expression
+/// (supports `||`, whitespace AND, `>=`, `<=`, `>`, `<`, `=`, `^`, `~`, `x`/`*`, and `a - b`).
+pub fn semver_satisfies(version: str, range_expr: str) -> bool {
+    try {
+        let v = parse_semver(version.trim())?
+        let clauses = range_expr.split("||")
+        for clause in clauses {
+            let comps = parse_clause(clause)?
+            if clause_matches(v, comps) {
+                return true
+            }
+        }
+        false
+    } catch {
+        BadSemVer { .. } => false,
+    }
+}

@@ -22,10 +22,10 @@ Living checklist for the Blood rewrite experiment in `experiments/blood/`, mappe
 
 ## Phase 2 — Multi-Source & npm Registry Parity
 
-- [ ] **SemVer range matcher (`satisfies`):** Support npm `vulnerable_versions` expressions (`>=`, `<`, `||`, `^`, `~`, wildcards) + PBT against edge cases.
-- [ ] **npm Registry source:** `POST /-/npm/v1/security/advisories/bulk` with gzipped request body, chunked batching, severity mapping, and GHSA extraction from URLs.
-- [ ] **Multi-source coordinator:** `source: osv | npm | both` running sources concurrently via `std.tasks.Tasks` + alias-group deduplication (`Fatal > Warn`).
-- [ ] **`bunReportWarnings` policy:** Option to log `warn` advisories locally and return only `fatal` advisories.
+- [x] **SemVer range matcher (`satisfies`):** Support npm `vulnerable_versions` expressions (`>=`, `<`, `||`, `^`, `~`, wildcards) + PBT against edge cases.
+- [x] **npm Registry source:** `POST /-/npm/v1/security/advisories/bulk` with gzipped request body, chunked batching, severity mapping, and GHSA extraction from URLs.
+- [x] **Multi-source coordinator:** `source: osv | npm | both` running sources concurrently via `std.tasks.Tasks` + alias-group deduplication (`Fatal > Warn`).
+- [x] **`bunReportWarnings` policy:** Option to log `warn` advisories locally and return only `fatal` advisories.
 
 ## Phase 3 — Bun Integration & Real-World UX
 
